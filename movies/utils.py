@@ -1,6 +1,8 @@
 import re
 import os
 import time
+import unicodedata
+import difflib
 import ipaddress
 import requests
 from bs4 import BeautifulSoup
@@ -134,10 +136,61 @@ def detect_language(url: str = '', filename: str = '', tmdb_code: str = '') -> s
     return 'English'
 
 
+def normalize_title_for_match(text: str) -> str:
+    """Normalize a movie title for accent- and punctuation-insensitive matching."""
+    if not text:
+        return ''
+    s = unicodedata.normalize('NFKD', str(text))
+    s = ''.join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.replace('&', ' and ')
+    s = s.lower()
+    s = re.sub(r'[^a-z0-9]+', ' ', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def title_similarity(a: str, b: str) -> float:
+    """
+    Compute robust title similarity (0.0..1.0) combining SequenceMatcher ratio
+    and token Jaccard overlap, with article-stripping bonus and length penalty.
+    """
+    na = normalize_title_for_match(a)
+    nb = normalize_title_for_match(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+
+    def strip_article(s: str) -> str:
+        return re.sub(r'^(?:the|a|an)\s+', '', s).strip() or s
+
+    sa = strip_article(na)
+    sb = strip_article(nb)
+    if sa == sb:
+        return 0.98
+
+    seq = max(
+        difflib.SequenceMatcher(None, na, nb).ratio(),
+        difflib.SequenceMatcher(None, sa, sb).ratio(),
+    )
+
+    ta = set(sa.split())
+    tb = set(sb.split())
+    jaccard = len(ta & tb) / max(1, len(ta | tb))
+    score = 0.6 * seq + 0.4 * jaccard
+
+    # Penalize large token-count mismatches (e.g. "The King" vs "Lord of the Rings: The Return of the King")
+    len_ratio = min(len(ta), len(tb)) / max(1, max(len(ta), len(tb)))
+    if len_ratio < 0.5 and sa != sb:
+        score *= (0.5 + 0.5 * len_ratio)
+
+    return max(0.0, min(1.0, score))
+
+
 def clean_movie_title(raw_name: str) -> tuple[str, str]:
     """
     Clean raw filename or folder into a pure movie title and 4-digit year.
-    Handles scene tags, release groups, track numbers, and special characters.
+    Handles scene tags, release groups, track numbers, special characters,
+    and titles that contain years (e.g. 'Detective Chinatown 1900 (2025)').
     """
     name = unquote(raw_name).strip()
 
@@ -164,15 +217,34 @@ def clean_movie_title(raw_name: str) -> tuple[str, str]:
         if len(parts) == 2 and any(k in parts[0].lower() for k in ['james bond', 'mcu', 'marvel', 'star wars', 'harry potter', 'dc']):
             name = parts[1].strip()
 
-    # Extract year (prefer 4 digits between 1900 and 2039)
+    # Extract release year, preferring the LAST valid parenthesized/bracketed year
+    # (or last delimited year) with non-empty title text preceding it.
     year = ''
-    y_match = re.search(r'[\(\[\s_.-](19\d\d|20[0-3]\d)[\)\]\s_.-]', name)
-    if not y_match:
-        y_match = re.search(r'\b(19\d\d|20[0-3]\d)\b', name)
+    y_match = None
+    paren_matches = [
+        m for m in re.finditer(r'[\(\[]\s*(19\d\d|20[0-3]\d)\s*[\)\]]', name)
+        if name[:m.start()].strip(' -._:,#/\\()[]')
+    ]
+    if paren_matches:
+        y_match = paren_matches[-1]
+    else:
+        delim_matches = [
+            m for m in re.finditer(r'(?<![0-9A-Za-z])(19\d\d|20[0-3]\d)(?![0-9A-Za-z])', name)
+            if m.start(1) > 0 and name[:m.start(1)].strip(' -._:,#/\\()[]')
+        ]
+        if delim_matches:
+            y_match = delim_matches[-1]
+        else:
+            all_b = [
+                m for m in re.finditer(r'\b(19\d\d|20[0-3]\d)\b', name)
+                if name[:m.start()].strip(' -._:,#/\\()[]')
+            ]
+            if all_b:
+                y_match = all_b[-1]
 
     if y_match:
         year = y_match.group(1)
-        title_part = name[:y_match.start()].strip()
+        title_part = name[:y_match.start(1)].rstrip(' ([{-._').strip()
     else:
         title_part = name
 
@@ -200,6 +272,17 @@ def clean_movie_title(raw_name: str) -> tuple[str, str]:
 
     clean = re.sub(r'\s+', ' ', title_part).strip(' -._:,#/\\')
     return clean or name, year
+
+
+def extract_file_title_and_year(file_url: str, directory_url: str = '') -> tuple[str, int | None]:
+    """Extract ground-truth (title, year) directly from stored file_url and directory_url."""
+    file_name = os.path.basename(unquote(urlparse(file_url or '').path))
+    dir_path = unquote(urlparse(directory_url or '').path).rstrip('/')
+    if not dir_path and file_url:
+        dir_path = os.path.dirname(unquote(urlparse(file_url).path)).rstrip('/')
+    dir_name = os.path.basename(dir_path)
+    info = parse_movie_info(dir_name=dir_name, file_name=file_name, file_url=file_url or '')
+    return info['clean_title'], info['year']
 
 
 def parse_movie_info(dir_name: str, file_name: str, file_url: str = '', tmdb_lang: str = '') -> dict:
@@ -879,7 +962,36 @@ def fetch_imdb_rating_and_id(title: str, year=None, known_imdb_id: str = None) -
         # Even if unrated or new, the known ID is the authoritative target.
         return rate, clean_known, genres
 
-    # 2. Prepare title for search
+    # 2. Prefer TMDB scored lookup -> external_ids when API key is available
+    tmdb_key = TMDB_API_KEY or os.getenv('TMDB_API_KEY')
+    target_year = None
+    if year:
+        try:
+            target_year = int(year)
+        except (ValueError, TypeError):
+            target_year = None
+
+    if tmdb_key and title:
+        try:
+            from movies.services import tmdb_service
+            best = tmdb_service.search_movie_multipass(title, str(target_year) if target_year else '')
+            tmdb_m_id = best.get('id') if best else None
+            if tmdb_m_id:
+                r_ext = requests.get(
+                    f'https://api.themoviedb.org/3/movie/{tmdb_m_id}/external_ids',
+                    params={'api_key': tmdb_key},
+                    timeout=5
+                )
+                if r_ext.status_code == 200:
+                    found_tt = r_ext.json().get('imdb_id')
+                    if found_tt and found_tt.startswith('tt'):
+                        rate, genres, found = query_cinemeta(found_tt)
+                        if found or rate is not None:
+                            return rate, found_tt, genres
+        except Exception:
+            pass
+
+    # 3. Prepare title for IMDb suggestion API fallback (strict title + year validation)
     raw_clean = re.sub(r'[/\\:_#-]+', ' ', title or '')
     clean = re.sub(r'[^a-zA-Z0-9\s]+', ' ', raw_clean).strip().lower()
     q = re.sub(r'\s+', '_', clean)
@@ -887,7 +999,6 @@ def fetch_imdb_rating_and_id(title: str, year=None, known_imdb_id: str = None) -
         return None, None, []
 
     prefix = q[0] if q else 'x'
-    # Try titles endpoint first (filters out persons/cast), fallback to general suggestion
     endpoints = [
         f'https://v3.sg.media-imdb.com/suggestion/titles/{prefix}/{q}.json',
         f'https://v3.sg.media-imdb.com/suggestion/{prefix}/{q}.json',
@@ -909,14 +1020,13 @@ def fetch_imdb_rating_and_id(title: str, year=None, known_imdb_id: str = None) -
     if not entries:
         return None, None, []
 
-    # Filter for movie/media candidates with tt... IDs
+    # Strictly keep movie-like items with tt... IDs (exclude tvSeries, tvEpisode, short, videoGame)
     candidates = [
         item for item in entries
         if item.get('id', '').startswith('tt')
-        and item.get('q') in ('feature', 'TV movie', 'movie', 'short', 'tvSeries', 'tvMiniSeries', None)
+        and item.get('q') in ('feature', 'TV movie', 'movie', 'video', None)
     ]
 
-    # Helper to check a candidate
     def check_candidate(item):
         imdb_id = item.get('id')
         if imdb_id and imdb_id.startswith('tt'):
@@ -925,55 +1035,32 @@ def fetch_imdb_rating_and_id(title: str, year=None, known_imdb_id: str = None) -
                 return rate, imdb_id, genres
         return None, None, []
 
-    # Pass 1: exact or adjacent year match (within +/- 1 year)
-    if year:
-        try:
-            target_year = int(year)
-            for item in candidates:
-                item_year = item.get('y')
-                if item_year:
-                    try:
-                        if abs(int(item_year) - target_year) <= 1:
-                            rate, i_id, g_list = check_candidate(item)
-                            if rate is not None:
-                                return rate, i_id, g_list
-                    except (ValueError, TypeError):
-                        pass
-        except (ValueError, TypeError):
-            pass
-
-    # Pass 2: best candidate without strict year matching
+    scored_candidates = []
     for item in candidates:
+        cand_title = item.get('l') or ''
+        sim = title_similarity(title, cand_title)
+        if sim < 0.72:
+            continue
+        item_year = item.get('y')
+        if target_year is not None:
+            if not item_year:
+                continue
+            try:
+                y_diff = abs(int(item_year) - target_year)
+            except (ValueError, TypeError):
+                continue
+            if y_diff > 2 or (y_diff == 2 and sim < 0.92):
+                continue
+            year_score = 1.0 if y_diff == 0 else (0.5 if y_diff == 1 else 0.0)
+        else:
+            year_score = 0.0
+        scored_candidates.append((year_score, sim, item))
+
+    scored_candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    for _, _, item in scored_candidates:
         rate, i_id, g_list = check_candidate(item)
         if rate is not None:
             return rate, i_id, g_list
-
-    # Pass 3: Fallback to TMDB external IDs if IMDb suggestion API yielded no match
-    tmdb_key = TMDB_API_KEY or os.getenv('TMDB_API_KEY')
-    if tmdb_key:
-        try:
-            params = {'api_key': tmdb_key, 'query': clean_title_for_search(title)}
-            if year:
-                params['year'] = str(year)
-            r_tmdb = requests.get('https://api.themoviedb.org/3/search/movie', params=params, timeout=5)
-            if r_tmdb.status_code == 200:
-                t_results = r_tmdb.json().get('results', [])
-                if t_results:
-                    tmdb_m_id = t_results[0].get('id')
-                    if tmdb_m_id:
-                        r_ext = requests.get(
-                            f'https://api.themoviedb.org/3/movie/{tmdb_m_id}/external_ids',
-                            params={'api_key': tmdb_key},
-                            timeout=5
-                        )
-                        if r_ext.status_code == 200:
-                            found_tt = r_ext.json().get('imdb_id')
-                            if found_tt and found_tt.startswith('tt'):
-                                rate, genres = query_cinemeta(found_tt)
-                                if rate is not None:
-                                    return rate, found_tt, genres
-        except Exception:
-            pass
 
     return None, None, []
 

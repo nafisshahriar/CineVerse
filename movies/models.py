@@ -22,6 +22,7 @@ class Movie(models.Model):
     vote_average = models.FloatField(null=True, blank=True, db_index=True)
     imdb_id = models.CharField(max_length=20, blank=True, default='', db_index=True)
     imdb_rating = models.FloatField(null=True, blank=True, db_index=True)
+    imdb_votes = models.IntegerField(null=True, blank=True, db_index=True)
     runtime = models.IntegerField(null=True, blank=True)  # in minutes
     fetched = models.BooleanField(default=False)
     metadata_status = models.CharField(max_length=32, default='missing', db_index=True)
@@ -71,6 +72,19 @@ class Movie(models.Model):
                 return f"{h}h"
             return f"{m}m"
         return ''
+
+    @property
+    def imdb_votes_display(self) -> str:
+        v = self.imdb_votes
+        if not v or v <= 0:
+            return ''
+        if v >= 1_000_000:
+            return f"{v / 1_000_000:.1f}M"
+        if v >= 10_000:
+            return f"{v / 1_000:.0f}K"
+        if v >= 1_000:
+            return f"{v / 1_000:.1f}K"
+        return str(v)
 
 
 class CrawledDirectory(models.Model):

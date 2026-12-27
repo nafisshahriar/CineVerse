@@ -122,6 +122,17 @@
           </select>
         </div>
 
+        <!-- Min Votes Filter -->
+        <div class="filter-group">
+          <label for="minVotes">Min Votes</label>
+          <select id="minVotes" name="min_votes" class="filter-select">
+            <option value="">Any Votes</option>
+            {% for val, label in votes_options %}
+            <option value="{{ val }}" {% if filters.min_votes == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
         <!-- Year Range -->
         <div class="filter-group">
           <label for="yearFrom">Year</label>
@@ -181,11 +192,22 @@
           </label>
         </div>
 
-        <!-- Clear Button -->
-        <div class="filter-group action-group">
+        <!-- Clear & Surprise Buttons -->
+        <div class="filter-group action-group discovery-actions">
+          <button id="surpriseBtn" class="btn-surprise" type="button" title="Pick a random movie matching your active filters">🎲 Surprise Me</button>
           <button id="clearFilters" class="btn-clear" type="button" title="Reset all search filters">Clear All</button>
         </div>
       </div>
+
+      <!-- Multi-Genre Quick Toggle Pills -->
+      <div class="genre-pills-bar" id="genrePillsBar" role="group" aria-label="Filter by multiple genres">
+        {% for g in genre_options %}
+        <button type="button" class="genre-pill{% if filters.genres and g in filters.genres %} active{% endif %}" data-genre="{{ g }}">{{ g }}</button>
+        {% endfor %}
+      </div>
+
+      <!-- Active Filter Chips -->
+      <div class="active-filters-bar" id="activeFiltersBar" hidden></div>
     </div>
 
     <!-- Movie Grid -->
@@ -217,10 +239,14 @@
       const yearFrom = document.getElementById('yearFrom');
       const yearTo = document.getElementById('yearTo');
       const minRating = document.getElementById('minRating');
+      const minVotes = document.getElementById('minVotes');
       const filterLanguage = document.getElementById('filterLanguage');
       const filterSource = document.getElementById('filterSource');
       const filterResolution = document.getElementById('filterResolution');
       const filterGenre = document.getElementById('filterGenre');
+      const genrePillsBar = document.getElementById('genrePillsBar');
+      const activeFiltersBar = document.getElementById('activeFiltersBar');
+      const surpriseBtn = document.getElementById('surpriseBtn');
       const filterMissing = document.getElementById('filterMissing');
       const sortBy = document.getElementById('sortBy');
       const status = document.getElementById('status');
@@ -233,6 +259,68 @@
       let debounceTimer = null;
       let activeController = null;
       let currentCinemaPage = 1;
+      let selectedGenres = new Set();
+
+      if (genrePillsBar) {
+        genrePillsBar.querySelectorAll('.genre-pill.active').forEach(btn => {
+          if (btn.dataset.genre) selectedGenres.add(btn.dataset.genre);
+        });
+      }
+      if (filterGenre && filterGenre.value && !selectedGenres.has(filterGenre.value)) {
+        selectedGenres.add(filterGenre.value);
+      }
+
+      function syncGenreUI() {
+        if (genrePillsBar) {
+          genrePillsBar.querySelectorAll('.genre-pill').forEach(btn => {
+            btn.classList.toggle('active', selectedGenres.has(btn.dataset.genre));
+          });
+        }
+        if (filterGenre) {
+          filterGenre.value = selectedGenres.size === 1 ? Array.from(selectedGenres)[0] : '';
+        }
+      }
+
+      function renderActiveFilterChips() {
+        if (!activeFiltersBar) return;
+        const chips = [];
+        const qVal = searchBox.value.trim();
+        if (qVal) chips.push({ label: `Search: "${qVal}"`, clear: () => { searchBox.value = ''; } });
+        if (filterLanguage.value) chips.push({ label: `Lang: ${filterLanguage.value}`, clear: () => { filterLanguage.value = ''; } });
+        if (filterSource.value) chips.push({ label: `Source: ${filterSource.value}`, clear: () => { filterSource.value = ''; } });
+        if (filterResolution.value) chips.push({ label: `Quality: ${filterResolution.value}`, clear: () => { filterResolution.value = ''; } });
+        selectedGenres.forEach(g => {
+          chips.push({ label: `Genre: ${g}`, clear: () => { selectedGenres.delete(g); syncGenreUI(); } });
+        });
+        if (minRating.value) chips.push({ label: `IMDb ${minRating.value}.0+`, clear: () => { minRating.value = ''; } });
+        if (minVotes && minVotes.value) chips.push({ label: `Votes: ${Number(minVotes.value).toLocaleString()}+`, clear: () => { minVotes.value = ''; } });
+        if (yearFrom.value || yearTo.value) {
+          chips.push({
+            label: `Year: ${yearFrom.value || 'Any'}–${yearTo.value || 'Any'}`,
+            clear: () => { yearFrom.value = ''; yearTo.value = ''; }
+          });
+        }
+        if (status.value) chips.push({ label: `Status: ${status.value}`, clear: () => { status.value = ''; } });
+        if (filterMissing && filterMissing.value) chips.push({ label: `Gap: ${filterMissing.value}`, clear: () => { filterMissing.value = ''; } });
+
+        activeFiltersBar.innerHTML = '';
+        if (!chips.length) {
+          activeFiltersBar.hidden = true;
+          return;
+        }
+        activeFiltersBar.hidden = false;
+        chips.forEach(c => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'active-filter-chip';
+          btn.innerHTML = `<span>${c.label}</span> <span class="chip-x">×</span>`;
+          btn.addEventListener('click', () => {
+            c.clear();
+            updateMovies();
+          });
+          activeFiltersBar.appendChild(btn);
+        });
+      }
 
       function buildQueryString(extraParams) {
         const params = new URLSearchParams();
@@ -241,10 +329,15 @@
         if (yearFrom.value) params.set('year_from', yearFrom.value);
         if (yearTo.value) params.set('year_to', yearTo.value);
         if (minRating.value) params.set('min_rating', minRating.value);
+        if (minVotes && minVotes.value) params.set('min_votes', minVotes.value);
         if (filterLanguage.value) params.set('language', filterLanguage.value);
         if (filterSource.value) params.set('source', filterSource.value);
         if (filterResolution.value) params.set('resolution', filterResolution.value);
-        if (filterGenre.value) params.set('genre', filterGenre.value);
+        if (selectedGenres.size > 0) {
+          Array.from(selectedGenres).forEach(g => params.append('genre', g));
+        } else if (filterGenre.value) {
+          params.set('genre', filterGenre.value);
+        }
         if (filterMissing && filterMissing.value) params.set('missing', filterMissing.value);
         if (sortBy.value) params.set('sort', sortBy.value);
         if (status.value) params.set('status', status.value);
@@ -320,8 +413,11 @@
 
       function updateMovies() {
         currentCinemaPage = 1;
+        renderActiveFilterChips();
         fetchMovies(null, true);
       }
+
+      renderActiveFilterChips();
 
       function debounceUpdate() {
         clearTimeout(debounceTimer);
@@ -339,9 +435,50 @@
         });
       }
 
-      [yearFrom, yearTo, minRating, filterLanguage, filterSource, filterResolution, filterGenre, filterMissing, sortBy, status, groupCopies].forEach(el => {
+      [yearFrom, yearTo, minRating, minVotes, filterLanguage, filterSource, filterResolution, filterMissing, sortBy, status, groupCopies].forEach(el => {
         if (el) el.addEventListener('change', updateMovies);
       });
+
+      if (filterGenre) {
+        filterGenre.addEventListener('change', () => {
+          selectedGenres.clear();
+          if (filterGenre.value) selectedGenres.add(filterGenre.value);
+          syncGenreUI();
+          updateMovies();
+        });
+      }
+
+      if (genrePillsBar) {
+        genrePillsBar.addEventListener('click', (e) => {
+          const btn = e.target.closest('.genre-pill');
+          if (!btn || !btn.dataset.genre) return;
+          const g = btn.dataset.genre;
+          if (selectedGenres.has(g)) {
+            selectedGenres.delete(g);
+          } else {
+            selectedGenres.add(g);
+          }
+          syncGenreUI();
+          updateMovies();
+        });
+      }
+
+      if (surpriseBtn) {
+        surpriseBtn.addEventListener('click', () => {
+          const qs = buildQueryString({});
+          surpriseBtn.disabled = true;
+          fetch('/random_movie/?' + qs)
+            .then(r => r.json())
+            .then(data => {
+              if (data.success && data.movie_id) {
+                showMovieDetails(data.movie_id);
+              }
+            })
+            .finally(() => {
+              surpriseBtn.disabled = false;
+            });
+        });
+      }
 
       // Clear all filters
       clearBtn.addEventListener('click', () => {
@@ -350,10 +487,13 @@
         yearFrom.value = '';
         yearTo.value = '';
         minRating.value = '';
+        if (minVotes) minVotes.value = '';
         filterLanguage.value = '';
         filterSource.value = '';
         filterResolution.value = '';
         filterGenre.value = '';
+        selectedGenres.clear();
+        syncGenreUI();
         if (filterMissing) filterMissing.value = '';
         sortBy.value = 'popularity';
         status.value = '';
@@ -368,10 +508,15 @@
         yearFrom.value = urlParams.get('year_from') || '';
         yearTo.value = urlParams.get('year_to') || '';
         minRating.value = urlParams.get('min_rating') || '';
+        if (minVotes) minVotes.value = urlParams.get('min_votes') || '';
         filterLanguage.value = urlParams.get('language') || '';
         filterSource.value = urlParams.get('source') || '';
         filterResolution.value = urlParams.get('resolution') || '';
-        filterGenre.value = urlParams.get('genre') || urlParams.get('genres') || '';
+        selectedGenres.clear();
+        urlParams.getAll('genre').concat(urlParams.getAll('genres')).forEach(raw => {
+          raw.split(',').forEach(p => { if (p.trim()) selectedGenres.add(p.trim()); });
+        });
+        syncGenreUI();
         if (filterMissing) filterMissing.value = urlParams.get('missing') || '';
         sortBy.value = urlParams.get('sort') || 'popularity';
         status.value = urlParams.get('status') || '';
@@ -379,6 +524,7 @@
 
         const page = urlParams.get('page');
         currentCinemaPage = page ? (parseInt(page, 10) || 1) : 1;
+        renderActiveFilterChips();
         fetchMovies(page, false);
       });
 
@@ -676,10 +822,10 @@
                   ${data.tagline ? `<p class="tagline">"${data.tagline}"</p>` : ''}
                   ${data.genres?.length ? `<div class="genres">${data.genres.map(g => `<span class="genre-tag">${g}</span>`).join('')}</div>` : ''}
 
-                  ${(data.imdb_rating || data.vote_count || runtimeStr) ? `
+                  ${(data.imdb_rating || data.imdb_votes || data.vote_count || runtimeStr) ? `
                   <div class="detail-stats-bar">
-                    ${data.imdb_rating ? `<span class="detail-stat-chip imdb-rating-chip"><strong class="imdb-chip-tag">IMDb</strong> ⭐ ${data.imdb_rating.toFixed(1)}</span>` : ''}
-                    ${data.vote_count ? `<span class="detail-stat-chip">👍 ${data.vote_count.toLocaleString()} votes</span>` : ''}
+                    ${data.imdb_rating ? `<span class="detail-stat-chip imdb-rating-chip"><strong class="imdb-chip-tag">IMDb</strong> ⭐ ${data.imdb_rating.toFixed(1)}${data.imdb_votes_display ? ` <small>(${data.imdb_votes_display})</small>` : ''}</span>` : ''}
+                    ${data.imdb_votes ? `<span class="detail-stat-chip">🗳️ ${data.imdb_votes.toLocaleString()} IMDb votes</span>` : (data.vote_count ? `<span class="detail-stat-chip">👍 ${data.vote_count.toLocaleString()} votes</span>` : '')}
                     ${runtimeStr ? `<span class="detail-stat-chip">🕐 ${runtimeStr}</span>` : ''}
                     ${data.popularity ? `<span class="detail-stat-chip">🔥 ${data.popularity.toFixed(0)}</span>` : ''}
                   </div>` : ''}

@@ -103,27 +103,22 @@ class Command(BaseCommand):
                 except Exception:
                     pass
 
-            # If still no known ID, try quick TMDB search to find the canonical IMDb ID
+            # If still no known ID, use scored TMDB multi-pass search to find the canonical IMDb ID
             if not known_id and api_key:
                 try:
-                    params = {'api_key': api_key, 'query': clean_title_for_search(title)}
-                    if year:
-                        params['year'] = str(year)
-                    r_s = requests.get('https://api.themoviedb.org/3/search/movie', params=params, timeout=5)
-                    if r_s.status_code == 200:
-                        results = r_s.json().get('results', [])
-                        if results:
-                            m_id = results[0].get('id')
-                            if m_id:
-                                r_ext = requests.get(
-                                    f"https://api.themoviedb.org/3/movie/{m_id}/external_ids",
-                                    params={'api_key': api_key},
-                                    timeout=5
-                                )
-                                if r_ext.status_code == 200:
-                                    ext_id = r_ext.json().get('imdb_id')
-                                    if ext_id and ext_id.startswith('tt'):
-                                        known_id = ext_id
+                    from movies.services import tmdb_service
+                    best = tmdb_service.search_movie_multipass(title, str(year) if year else '')
+                    m_id = best.get('id') if best else None
+                    if m_id:
+                        r_ext = requests.get(
+                            f"https://api.themoviedb.org/3/movie/{m_id}/external_ids",
+                            params={'api_key': api_key},
+                            timeout=5
+                        )
+                        if r_ext.status_code == 200:
+                            ext_id = r_ext.json().get('imdb_id')
+                            if ext_id and ext_id.startswith('tt'):
+                                known_id = ext_id
                 except Exception:
                     pass
 

@@ -1287,6 +1287,229 @@ class PerformanceAndSortTests(TestCase):
         self.assertEqual(m.imdb_id, 'tt1856101')
 
 
+class ReliabilityAndRankingTests(TestCase):
+    """Tests for title parsing, strict matching, IMDb dataset repair, weighted ranking, and discovery filters."""
+
+    def test_clean_movie_title_preserves_years_inside_titles(self):
+        self.assertEqual(
+            clean_movie_title("Detective Chinatown 1900 (2025)"),
+            ("Detective Chinatown 1900", "2025"),
+        )
+        self.assertEqual(
+            clean_movie_title("Death Race 2000 (1975)"),
+            ("Death Race 2000", "1975"),
+        )
+        self.assertEqual(
+            clean_movie_title("Fear Street Part One 1994 (2021)"),
+            ("Fear Street Part One 1994", "2021"),
+        )
+        self.assertEqual(
+            clean_movie_title("Kim.Ji-young.Born.1982.2019.Korean.720p.NF.WEB-DL.mkv"),
+            ("Kim Ji-young Born 1982", "2019"),
+        )
+
+    def test_title_similarity_rejects_mismatches_and_accepts_variants(self):
+        from movies.utils import title_similarity
+        self.assertLess(title_similarity("Lion", "The Lion King"), 0.65)
+        self.assertLess(title_similarity("The King", "The Lord of the Rings: The Return of the King"), 0.35)
+        self.assertLess(title_similarity("Thelma", "Thelma & Louise"), 0.65)
+        self.assertGreaterEqual(title_similarity("Léon-The Professional", "Léon: The Professional"), 0.95)
+        self.assertGreaterEqual(title_similarity("The Return", "Return"), 0.95)
+
+    def test_tmdb_multipass_rejects_wrong_year_and_wrong_title(self):
+        from movies.services import TMDBService
+        from unittest.mock import patch
+
+        svc = TMDBService(api_key='test')
+        fake_results = {
+            'results': [
+                {'id': 1, 'title': 'Completely Unrelated Film', 'original_title': 'Unrelated', 'release_date': '2024-01-01', 'vote_count': 50000},
+                {'id': 2, 'title': 'The Crow', 'original_title': 'The Crow', 'release_date': '1994-05-11', 'vote_count': 4000},
+            ]
+        }
+        with patch.object(svc, '_get', return_value=fake_results):
+            self.assertIsNone(svc.search_movie_multipass("The Crow", "2024"))
+            matched = svc.search_movie_multipass("The Crow", "1994")
+            self.assertIsNotNone(matched)
+            self.assertEqual(matched['id'], 2)
+
+    def test_fetch_imdb_rating_rejects_wrong_year_suggestion(self):
+        from unittest.mock import MagicMock, patch
+
+        fake_sugg = MagicMock()
+        fake_sugg.status_code = 200
+        fake_sugg.json.return_value = {
+            'd': [
+                {'id': 'tt0110357', 'l': 'The Lion King', 'q': 'feature', 'y': 1994},
+            ]
+        }
+        with patch.dict('os.environ', {'TMDB_API_KEY': ''}), \
+             patch('movies.utils.TMDB_API_KEY', ''), \
+             patch('movies.utils.requests.get', return_value=fake_sugg):
+            rate, iid, _genres = fetch_imdb_rating_and_id("Lion", 2016)
+            self.assertIsNone(rate)
+            self.assertIsNone(iid)
+
+    def test_sync_imdb_datasets_repairs_poisoned_and_backfills_votes(self):
+        import gzip
+        import tempfile
+        from io import StringIO
+        from pathlib import Path
+        from django.core.management import call_command
+
+        # Valid movie missing imdb_votes & genres
+        m_valid = Movie.objects.create(
+            title="Inception 2010",
+            clean_title="Inception",
+            year=2010,
+            year_str="2010",
+            imdb_id="tt1375666",
+            imdb_rating=8.7,
+            genres="",
+            file_url="http://example.com/Inception%20%282010%29/Inception.2010.1080p.mkv",
+            directory_url="http://example.com/Inception%20%282010%29/",
+            group_key="inception:::2010",
+            is_primary_copy=True,
+        )
+        # Poisoned movie: The King (2017) wrongly mapped to LOTR: Return of the King (2003)
+        m_poison = Movie.objects.create(
+            title="The King (2017)",
+            clean_title="The King",
+            year=2017,
+            year_str="2017",
+            imdb_id="tt0167260",
+            imdb_rating=9.0,
+            poster_url="http://bad-poster/lotr.jpg",
+            file_url="http://example.com/The%20King%20%282017%29/The.King.2017.720p.mkv",
+            directory_url="http://example.com/The%20King%20%282017%29/",
+            group_key="theking:::2017",
+            is_primary_copy=True,
+            metadata_status="ok",
+        )
+        MovieDetail.objects.create(movie=m_poison, tmdb_id=122, imdb_id="tt0167260", overview="Wrong LOTR")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with gzip.open(tpath / "title.basics.tsv.gz", "wt", encoding="utf-8") as fh:
+                fh.write("tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n")
+                fh.write("tt1375666\tmovie\tInception\tInception\t0\t2010\t\\N\t148\tAction,Adventure,Sci-Fi\n")
+                fh.write("tt0167260\tmovie\tThe Lord of the Rings: The Return of the King\tThe Lord of the Rings: The Return of the King\t0\t2003\t\\N\t201\tAction,Adventure,Drama\n")
+                fh.write("tt5519340\tmovie\tThe King\tThe King\t0\t2017\t\\N\t105\tDocumentary\n")
+            with gzip.open(tpath / "title.ratings.tsv.gz", "wt", encoding="utf-8") as fh:
+                fh.write("tconst\taverageRating\tnumVotes\n")
+                fh.write("tt1375666\t8.8\t2600000\n")
+                fh.write("tt0167260\t9.0\t2000000\n")
+                fh.write("tt5519340\t7.3\t1200\n")
+
+            out = StringIO()
+            call_command("sync_imdb_datasets", "--repair", "--reconcile", "--cache-dir", tmp, stdout=out)
+
+        m_valid.refresh_from_db()
+        m_poison.refresh_from_db()
+        self.assertEqual(m_valid.imdb_rating, 8.8)
+        self.assertEqual(m_valid.imdb_votes, 2600000)
+        self.assertIn("Science Fiction", m_valid.genres)
+        self.assertEqual(m_valid.runtime, 148)
+        self.assertEqual(m_valid.imdb_votes_display, "2.6M")
+
+        self.assertEqual(m_poison.imdb_id, "tt5519340")
+        self.assertEqual(m_poison.imdb_rating, 7.3)
+        self.assertEqual(m_poison.imdb_votes, 1200)
+        self.assertEqual(m_poison.poster_url, "")
+        self.assertEqual(m_poison.metadata_status, "missing")
+        self.assertFalse(MovieDetail.objects.filter(movie=m_poison).exists())
+
+    def test_genre_filter_no_dir_false_positives_and_multi_genre(self):
+        Movie.objects.create(
+            title="Star Wars",
+            clean_title="Star Wars",
+            year=1977,
+            genres="Adventure, Science Fiction",
+            directory_url="http://example.com/Star%20Wars/",
+            file_url="http://example.com/Star%20Wars/sw.mkv",
+            is_primary_copy=True,
+            language="English",
+        )
+        Movie.objects.create(
+            title="Saving Private Ryan",
+            clean_title="Saving Private Ryan",
+            year=1998,
+            genres="Drama, War",
+            directory_url="http://example.com/SPR/",
+            file_url="http://example.com/SPR/spr.mkv",
+            is_primary_copy=True,
+            language="English",
+        )
+        Movie.objects.create(
+            title="Dune",
+            clean_title="Dune",
+            year=2021,
+            genres="Science Fiction, Drama",
+            directory_url="http://example.com/Dune/",
+            file_url="http://example.com/Dune/dune.mkv",
+            is_primary_copy=True,
+            language="English",
+        )
+
+        # War must NOT include Star Wars from directory_url
+        r_war = json.loads(self.client.get(reverse('movies_search_ajax'), {'genre': 'War'}).content)
+        self.assertEqual(r_war['count'], 1)
+        self.assertIn("Saving Private Ryan", r_war['html'])
+
+        # Multi-genre: Science Fiction + Drama matches only Dune
+        r_multi = json.loads(self.client.get(reverse('movies_search_ajax') + '?genre=Sci-Fi&genre=Drama').content)
+        self.assertEqual(r_multi['count'], 1)
+        self.assertIn("Dune", r_multi['html'])
+
+    def test_weighted_imdb_sort_min_votes_year_swap_dedup_and_random(self):
+        m_low_votes = Movie.objects.create(
+            title="Obscure Gem", clean_title="Obscure Gem", year=2023,
+            imdb_rating=9.3, imdb_votes=2, resolution="1080P",
+            group_key="obscure:::2023", file_url="http://ex.com/obs.mkv",
+            is_primary_copy=True, language="Danish", source="Dhaka-Flix 14",
+        )
+        m_classic = Movie.objects.create(
+            title="Real Classic", clean_title="Real Classic", year=1994,
+            imdb_rating=8.8, imdb_votes=1500000, resolution="1080P",
+            group_key="classic:::1994", file_url="http://ex.com/c1.mkv",
+            is_primary_copy=True, language="English", source="Dhaka-Flix 14",
+        )
+        # Second 1080P copy of Real Classic (must dedup even when filtering resolution=1080P)
+        Movie.objects.create(
+            title="Real Classic", clean_title="Real Classic", year=1994,
+            imdb_rating=8.8, imdb_votes=1500000, resolution="1080P",
+            group_key="classic:::1994", file_url="http://ex.com/c2.mkv",
+            is_primary_copy=False, language="English", source="E-Box",
+        )
+
+        # Weighted IMDb rating puts Real Classic above Obscure Gem
+        r_sort = json.loads(self.client.get(reverse('movies_search_ajax'), {'sort': 'rating'}).content)
+        self.assertLess(r_sort['html'].index("Real Classic"), r_sort['html'].index("Obscure Gem"))
+
+        # Min votes filter excludes Obscure Gem
+        r_mv = json.loads(self.client.get(reverse('movies_search_ajax'), {'min_votes': '10000'}).content)
+        self.assertEqual(r_mv['count'], 1)
+        self.assertIn("Real Classic", r_mv['html'])
+
+        # Resolution filter still deduplicates grouped copies when group=1
+        r_res = json.loads(self.client.get(reverse('movies_search_ajax'), {'resolution': '1080P', 'group': '1'}).content)
+        self.assertEqual(r_res['count'], 2)
+
+        # Reversed year range auto-swaps instead of returning 0
+        r_yr = json.loads(self.client.get(reverse('movies_search_ajax'), {'year_from': '2025', 'year_to': '1990'}).content)
+        self.assertEqual(r_yr['count'], 2)
+
+        # Dynamic language dropdown includes Danish from DB
+        r_idx = self.client.get(reverse('movies_index'))
+        self.assertContains(r_idx, 'value="Danish"')
+
+        # Random movie discovery endpoint
+        r_rand = json.loads(self.client.get(reverse('random_movie_ajax'), {'min_votes': '10000'}).content)
+        self.assertTrue(r_rand['success'])
+        self.assertEqual(r_rand['movie_id'], m_classic.id)
+
+
+
 
 
 

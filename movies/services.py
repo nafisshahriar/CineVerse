@@ -6,6 +6,7 @@ Designed for extensibility - add new methods here for additional TMDB features.
 """
 
 import os
+import math
 import requests
 from typing import Optional, Dict, Any, List
 from datetime import datetime
@@ -44,15 +45,48 @@ class TMDBService:
         except Exception:
             return None
 
+    @staticmethod
+    def _score_tmdb_candidate(candidate: Dict, query_title: str, target_year: Optional[int]) -> Optional[tuple]:
+        """
+        Score a TMDB search candidate against query_title and optional target_year.
+        Returns None if the candidate fails minimum title-similarity or year-window checks.
+        """
+        from movies.utils import title_similarity
+
+        cand_titles = [candidate.get('title') or '', candidate.get('original_title') or '']
+        sim = max((title_similarity(query_title, ct) for ct in cand_titles if ct), default=0.0)
+        if sim < 0.62:
+            return None
+
+        year_score = 0.0
+        if target_year is not None:
+            rd = candidate.get('release_date') or ''
+            if not (len(rd) >= 4 and rd[:4].isdigit()):
+                return None
+            cand_year = int(rd[:4])
+            y_diff = abs(cand_year - target_year)
+            if y_diff > 2 or (y_diff == 2 and sim < 0.88):
+                return None
+            year_score = 1.0 if y_diff == 0 else (0.5 if y_diff == 1 else 0.0)
+
+        votes = candidate.get('vote_count') or 0
+        return (year_score, round(sim, 2), math.log1p(max(0, votes)))
+
     def search_movie(self, title: str, year: str = '') -> Optional[Dict]:
-        """Search for a movie by title and optional year"""
-        params = {'query': title}
-        if year:
-            params['year'] = year
-        data = self._get('/search/movie', params)
-        if data and data.get('results'):
-            return data['results'][0]
-        return None
+        """Search for a movie by title and optional year using strict confidence scoring."""
+        candidates = self.search_movie_candidates(title, year)
+        if not candidates:
+            return None
+        year_str = str(year).strip() if year else ''
+        target_year = int(year_str) if (year_str and year_str.isdigit()) else None
+        best = None
+        best_score = None
+        for c in candidates:
+            sc = self._score_tmdb_candidate(c, title, target_year)
+            if sc is not None and (best_score is None or sc > best_score):
+                best = c
+                best_score = sc
+        return best
 
     def search_movie_candidates(self, title: str, year: str = '') -> List[Dict]:
         """Search for movies returning all result candidates."""
@@ -64,12 +98,12 @@ class TMDBService:
 
     def search_movie_multipass(self, title: str, year: str = '') -> Optional[Dict]:
         """
-        Robust multi-pass TMDB search:
+        Robust multi-pass TMDB search with strict title-similarity and year guards:
         Pass 1: Cleaned title + exact release year.
-        Pass 2: Adjacent years (year - 1, year + 1) for festival vs theatrical release discrepancies.
-        Pass 3: Track / scene numbers stripped (e.g. '02Nin...' -> 'Nin...') with exact and adjacent years.
-        Pass 4: Fallback to all candidates for title, picking the candidate closest in release year!
-        Pass 5: Raw title search.
+        Pass 2: Adjacent years (year - 1, year + 1) for festival vs theatrical discrepancies.
+        Pass 3: Track / scene numbers stripped with exact and adjacent years.
+        Pass 4: Candidate search without year, accepting only scored valid matches.
+        Pass 5: Raw title search with strict scoring.
         """
         import re
         if not title:
@@ -80,6 +114,16 @@ class TMDBService:
             t = re.sub(r'[\._\-]+', ' ', t)
             t = re.sub(r'\s+', ' ', t).strip()
             return t
+
+        def pick_best(candidates: List[Dict], q_title: str, t_year: Optional[int]) -> Optional[Dict]:
+            best = None
+            best_score = None
+            for c in candidates:
+                sc = self._score_tmdb_candidate(c, q_title, t_year)
+                if sc is not None and (best_score is None or sc > best_score):
+                    best = c
+                    best_score = sc
+            return best
 
         clean_t = clean_query(title)
         year_str = str(year).strip() if year else ''
@@ -94,7 +138,7 @@ class TMDBService:
         # Pass 2: Cleaned title + Adjacent Years (±1 year for festival/theatrical offset)
         if clean_t and target_year:
             for adj_y in (target_year - 1, target_year + 1):
-                res = self.search_movie(clean_t, str(adj_y))
+                res = pick_best(self.search_movie_candidates(clean_t, str(adj_y)), clean_t, target_year)
                 if res:
                     return res
 
@@ -102,53 +146,37 @@ class TMDBService:
         alt_title = re.sub(r'^\d{1,3}\s*(?:[\.\-_\s]*|(?=[A-Za-z]))', '', clean_t).strip()
         if alt_title and alt_title != clean_t:
             if year_str:
-                res = self.search_movie(alt_title, year_str)
+                res = pick_best(self.search_movie_candidates(alt_title, year_str), alt_title, target_year)
                 if res:
                     return res
                 if target_year:
                     for adj_y in (target_year - 1, target_year + 1):
-                        res = self.search_movie(alt_title, str(adj_y))
+                        res = pick_best(self.search_movie_candidates(alt_title, str(adj_y)), alt_title, target_year)
                         if res:
                             return res
             else:
-                res = self.search_movie(alt_title, '')
+                res = pick_best(self.search_movie_candidates(alt_title, ''), alt_title, None)
                 if res:
                     return res
 
-        # Pass 4: Search candidates without year, picking candidate closest in release year
+        # Pass 4: Search candidates without year, strictly scored by title + year
         for query_candidate in (clean_t, alt_title):
             if not query_candidate:
                 continue
             candidates = self.search_movie_candidates(query_candidate, '')
             if candidates:
-                if target_year:
-                    def year_diff(c):
-                        rd = c.get('release_date', '')
-                        if rd and len(rd) >= 4 and rd[:4].isdigit():
-                            return abs(int(rd[:4]) - target_year)
-                        return 999
-                    best_candidate = min(candidates, key=year_diff)
-                    if year_diff(best_candidate) <= 3:
-                        return best_candidate
-                else:
-                    return candidates[0]
+                best = pick_best(candidates, query_candidate, target_year)
+                if best:
+                    return best
 
-        # Pass 5: Raw title search
+        # Pass 5: Raw title search with strict scoring
         raw_cleaned = clean_query(re.sub(r'\.\w{2,4}$', '', title))
         if raw_cleaned and raw_cleaned not in (clean_t, alt_title):
             candidates = self.search_movie_candidates(raw_cleaned, '')
             if candidates:
-                if target_year:
-                    def year_diff(c):
-                        rd = c.get('release_date', '')
-                        if rd and len(rd) >= 4 and rd[:4].isdigit():
-                            return abs(int(rd[:4]) - target_year)
-                        return 999
-                    best_candidate = min(candidates, key=year_diff)
-                    if year_diff(best_candidate) <= 3:
-                        return best_candidate
-                else:
-                    return candidates[0]
+                best = pick_best(candidates, raw_cleaned, target_year)
+                if best:
+                    return best
 
         return None
 
@@ -423,11 +451,12 @@ def fetch_poster_and_details(title: str, year: str = '') -> Optional[Dict]:
     return None
 
 
-def enrich_movie_metadata(movie, include_details: bool = True) -> tuple[bool, dict]:
+def enrich_movie_metadata(movie, include_details: bool = True, force_imdb_id: bool = False) -> tuple[bool, dict]:
     """
     Unified metadata enricher:
-    - Resolves by authentic IMDb ID (movie.imdb_id) as primary key if present
-    - Otherwise falls back to TMDB multi-pass title matching
+    - Resolves by authentic IMDb ID (movie.imdb_id) as primary key if present (validated against
+      ground-truth filename year/title unless force_imdb_id=True for explicit manual overrides)
+    - Otherwise falls back to TMDB multi-pass scored title matching
     - Updates clean_title and year to official resolved values
     - Updates poster_url, popularity, vote_average, vote_count, genres, metadata_status, runtime
     - Populates MovieDetail (cast, director, overview, backdrop, runtime, trailer)
@@ -435,22 +464,40 @@ def enrich_movie_metadata(movie, include_details: bool = True) -> tuple[bool, di
     """
     from django.db import transaction
     from movies.models import Movie, MovieDetail
-    from movies.utils import fetch_imdb_rating_and_id, TMDB_GENRES, normalize_imdb_id, fetch_cinemeta_details
+    from movies.utils import (
+        fetch_imdb_rating_and_id, TMDB_GENRES, normalize_imdb_id,
+        fetch_cinemeta_details, extract_file_title_and_year, title_similarity,
+    )
 
     known_imdb_id = normalize_imdb_id(movie.imdb_id)
     search_title = movie.clean_title or movie.title
     year_str = str(movie.year) if movie.year else ''
+    file_title, file_year = extract_file_title_and_year(movie.file_url, movie.directory_url)
 
     res = None
     ext = None
 
-    # Step 1: Prioritize exact resolution via IMDb ID if present
+    # Step 1: Prioritize exact resolution via IMDb ID if present (guarding against poisoned IDs)
     if known_imdb_id:
-        ext = tmdb_service.get_extended_details(search_title, year_str, imdb_id=known_imdb_id)
-        if ext and ext.get('tmdb_id'):
-            res = {'id': ext['tmdb_id'], 'poster_path': None}
+        ext_candidate = tmdb_service.get_extended_details(search_title, year_str, imdb_id=known_imdb_id)
+        if ext_candidate and ext_candidate.get('tmdb_id'):
+            if not force_imdb_id and file_year:
+                cand_rel = ext_candidate.get('release_date') or ''
+                cand_year = int(cand_rel[:4]) if (len(cand_rel) >= 4 and cand_rel[:4].isdigit()) else ext_candidate.get('year')
+                cand_title = ext_candidate.get('title') or ''
+                if cand_year and abs(cand_year - file_year) >= 3 and title_similarity(file_title, cand_title) < 0.75:
+                    # Reject poisoned IMDb ID and re-search using ground-truth filename title/year
+                    known_imdb_id = None
+                    search_title = file_title or search_title
+                    year_str = str(file_year)
+                else:
+                    ext = ext_candidate
+                    res = {'id': ext['tmdb_id'], 'poster_path': None}
+            else:
+                ext = ext_candidate
+                res = {'id': ext['tmdb_id'], 'poster_path': None}
 
-    # Step 2: Fall back to title search if no IMDb ID or if IMDb lookup returned nothing
+    # Step 2: Fall back to scored title search if no IMDb ID or if IMDb lookup returned nothing
     if not ext:
         res = tmdb_service.search_movie_multipass(search_title, year_str)
         if res and res.get('id'):
@@ -496,8 +543,8 @@ def enrich_movie_metadata(movie, include_details: bool = True) -> tuple[bool, di
 
     # Authentic IMDb Rating & IMDb ID
     # Preserve known_imdb_id: Never overwrite user's set IMDb ID with an ext ID if known_imdb_id is set
-    canonical_imdb_id = known_imdb_id or (ext.get('imdb_id') if ext else None) or movie.imdb_id
-    lookup_year = official_year or movie.year
+    canonical_imdb_id = known_imdb_id or (ext.get('imdb_id') if ext else None) or (movie.imdb_id if force_imdb_id else '')
+    lookup_year = official_year or (file_year if not force_imdb_id else None) or movie.year
 
     imdb_rating = ext.get('imdb_rating') if ext else None
     if imdb_rating is None:
@@ -659,13 +706,28 @@ def reconcile_copy_groups(group_keys=None, stop_check=None, log_fn=None) -> Dict
 
     res_priority = {'4k': 4, '1080p': 3, '720p': 2, '480p': 1}
     shared_fields = (
-        'clean_title', 'poster_url', 'imdb_id', 'imdb_rating', 'genres',
+        'clean_title', 'poster_url', 'imdb_id', 'imdb_rating', 'imdb_votes', 'genres',
         'runtime', 'popularity', 'vote_average', 'vote_count',
     )
 
     groups: Dict[str, List[Any]] = {}
     changed_field_names = set()
     dirty_ids = set()
+
+    # Pre-compute imdb_id -> year compatibility so duplicate cards sharing a verified IMDb ID collapse cleanly
+    imdb_years: Dict[str, List[int]] = {}
+    for m in movies:
+        if m.imdb_id and m.year:
+            imdb_years.setdefault(m.imdb_id, []).append(m.year)
+
+    safe_imdb_ids = set()
+    for iid, yrs in imdb_years.items():
+        if (max(yrs) - min(yrs)) <= 1:
+            safe_imdb_ids.add(iid)
+    # Also include imdb_ids where only one movie has a year (or none have years)
+    for m in movies:
+        if m.imdb_id and m.imdb_id not in imdb_years:
+            safe_imdb_ids.add(m.imdb_id)
 
     for idx, m in enumerate(movies):
         if stop_check and stop_check():
@@ -698,7 +760,15 @@ def reconcile_copy_groups(group_keys=None, stop_check=None, log_fn=None) -> Dict
                 changed_field_names.add('source')
                 dirty_ids.add(m.id)
 
-        key = m.group_key or f"{(m.clean_title or m.title).lower()}:::{m.year or ''}"
+        if full_scan and m.imdb_id and m.imdb_id in safe_imdb_ids:
+            canonical_key = f"imdb:::{m.imdb_id}"
+            if m.group_key != canonical_key:
+                m.group_key = canonical_key
+                changed_field_names.add('group_key')
+                dirty_ids.add(m.id)
+            key = canonical_key
+        else:
+            key = m.group_key or f"{(m.clean_title or m.title).lower()}:::{m.year or ''}"
         groups.setdefault(key, []).append(m)
 
     if full_scan and log_fn:
@@ -722,6 +792,7 @@ def reconcile_copy_groups(group_keys=None, stop_check=None, log_fn=None) -> Dict
             key=lambda c: (
                 res_priority.get((c.resolution or '').lower(), 0),
                 1 if c.poster_url else 0,
+                c.imdb_votes or 0,
                 1 if c.fetched else 0,
                 1 if c.source else 0,
                 -c.id,

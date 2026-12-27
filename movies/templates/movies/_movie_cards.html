@@ -37,7 +37,7 @@
       {% endif %}
 
       {% if movie.imdb_rating %}
-      <span class="card-pill card-imdb" title="IMDb Rating">
+      <span class="card-pill card-imdb" title="IMDb {{ movie.imdb_rating|floatformat:1 }}{% if movie.imdb_votes_display %} · {{ movie.imdb_votes_display }} votes{% endif %}">
         <span class="star-icon">★</span>{{ movie.imdb_rating|floatformat:1 }}
       </span>
       {% endif %}

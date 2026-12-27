@@ -1,10 +1,12 @@
 import json
+import random
 from functools import wraps
 from django.conf import settings
 from django.core.cache import cache
 from django.shortcuts import render, get_object_or_404
 from django.db import connection
-from django.db.models import Q, Min, Max, F, Count, Subquery
+from django.db.models import Q, Min, Max, F, Count, Subquery, Value, FloatField, Case, When
+from django.db.models.functions import Coalesce, Cast
 from django.http import HttpResponse, JsonResponse
 from django.template.loader import render_to_string
 from django.views.decorators.csrf import csrf_exempt
@@ -50,13 +52,32 @@ def get_filtered_queryset(request):
     year_from = request.GET.get('year_from', '').strip()
     year_to = request.GET.get('year_to', '').strip()
     min_rating = request.GET.get('min_rating', '').strip()
+    min_votes = request.GET.get('min_votes', '').strip()
     sort_by = request.GET.get('sort', 'popularity').strip()
-    
-    # Handle genres as both list and single string
-    genres_param = request.GET.getlist('genres')
-    genre_single = request.GET.get('genre', '').strip()
-    if genre_single and genre_single not in genres_param:
-        genres_param.append(genre_single)
+
+    # Auto-swap reversed year ranges so users never silently get 0 results
+    try:
+        yf_int = int(year_from) if year_from else None
+    except ValueError:
+        yf_int = None
+    try:
+        yt_int = int(year_to) if year_to else None
+    except ValueError:
+        yt_int = None
+    if yf_int is not None and yt_int is not None and yf_int > yt_int:
+        yf_int, yt_int = yt_int, yf_int
+        year_from, year_to = str(yf_int), str(yt_int)
+
+    # Handle multi-genre params (both repeated ?genre=A&genre=B and comma-separated ?genre=A,B)
+    raw_genres = list(request.GET.getlist('genres')) + list(request.GET.getlist('genre'))
+    genres_param = []
+    seen_genres = set()
+    for rg in raw_genres:
+        for part in rg.split(','):
+            g_clean = part.strip()
+            if g_clean and g_clean.lower() not in seen_genres:
+                seen_genres.add(g_clean.lower())
+                genres_param.append(g_clean)
 
     language = request.GET.get('language', '').strip()
     source = request.GET.get('source', '').strip()
@@ -86,30 +107,18 @@ def get_filtered_queryset(request):
     if resolution:
         movies = movies.filter(resolution__iexact=resolution)
 
-    # 4. Deduplicate / Group Copies
-    # If no specific source or resolution is filtered, pick 1 primary card per movie across all servers.
-    # If a specific source/resolution IS chosen, do not artificially drop matching copies from that source.
-    if group == '1' and not source and not resolution:
-        movies = movies.filter(is_primary_copy=True)
-
-    # 5. Language Filter
+    # 4. Language Filter
     if language:
         movies = movies.filter(language__iexact=language)
 
-    # 6. Year Range Filter
-    if year_from:
-        try:
-            movies = movies.filter(year__gte=int(year_from))
-        except ValueError:
-            pass
+    # 5. Year Range Filter
+    if yf_int is not None:
+        movies = movies.filter(year__gte=yf_int)
 
-    if year_to:
-        try:
-            movies = movies.filter(year__lte=int(year_to))
-        except ValueError:
-            pass
+    if yt_int is not None:
+        movies = movies.filter(year__lte=yt_int)
 
-    # 7. Rating Filter (Strictly authentic IMDb rating)
+    # 6. Rating Filter (Strictly authentic IMDb rating)
     if min_rating:
         try:
             mr = float(min_rating)
@@ -117,26 +126,32 @@ def get_filtered_queryset(request):
         except ValueError:
             pass
 
-    # 8. Genre Filter
-    # 8. Genre Filter (checks Movie.genres, MovieDetail.genres, and directory paths)
+    # 7. Minimum Votes Filter (IMDb votes, falling back to TMDB vote_count when imdb_votes is absent)
+    if min_votes:
+        try:
+            mv = int(min_votes)
+            if mv > 0:
+                movies = movies.filter(
+                    Q(imdb_votes__gte=mv) | (Q(imdb_votes__isnull=True) & Q(vote_count__gte=mv))
+                )
+        except ValueError:
+            pass
+
+    # 8. Genre Filter (cleanly checks Movie.genres and MovieDetail.genres — NO directory_url false positives)
     if genres_param:
         for g in genres_param:
-            if g:
-                if g.lower() in ('science fiction', 'sci-fi', 'scifi'):
-                    movies = movies.filter(
-                        Q(genres__icontains='Science Fiction') |
-                        Q(genres__icontains='Sci-Fi') |
-                        Q(detail__genres__icontains='Science Fiction') |
-                        Q(detail__genres__icontains='Sci-Fi') |
-                        Q(directory_url__icontains='Sci-Fi') |
-                        Q(directory_url__icontains='Science Fiction')
-                    )
-                else:
-                    movies = movies.filter(
-                        Q(genres__icontains=g) |
-                        Q(detail__genres__icontains=g) |
-                        Q(directory_url__icontains=g)
-                    )
+            if g.lower() in ('science fiction', 'sci-fi', 'scifi'):
+                movies = movies.filter(
+                    Q(genres__icontains='Science Fiction') |
+                    Q(genres__icontains='Sci-Fi') |
+                    Q(detail__genres__icontains='Science Fiction') |
+                    Q(detail__genres__icontains='Sci-Fi')
+                )
+            else:
+                movies = movies.filter(
+                    Q(genres__icontains=g) |
+                    Q(detail__genres__icontains=g)
+                )
 
     # 9. Metadata Status Filter
     if status:
@@ -150,13 +165,44 @@ def get_filtered_queryset(request):
     elif missing == 'genres':
         movies = movies.filter(Q(genres__isnull=True) | Q(genres=''))
 
-    # 11. Reliable Sorting with deterministic tiebreakers across SQLite and PostgreSQL
+    # 11. Deduplicate / Group Copies
+    # Fast path (no source/resolution filter): use indexed is_primary_copy=True.
+    # Filtered path (source/resolution chosen): keep 1 representative copy per group_key!
+    if group == '1':
+        if not source and not resolution:
+            movies = movies.filter(is_primary_copy=True)
+        else:
+            best_ids = (
+                movies.exclude(group_key='')
+                .values('group_key')
+                .annotate(best_id=Min('id'))
+                .values('best_id')
+            )
+            movies = movies.filter(Q(group_key='') | Q(id__in=Subquery(best_ids)))
+
+    # 12. Reliable Sorting with deterministic tiebreakers across SQLite and PostgreSQL
     if sort_by == 'rating':
-        # Highest Rated: movies with real high IMDb ratings, then high vote count
+        # Bayesian Weighted IMDb Rating: WR = (v*R + m*C) / (v + m), m=2500, C=6.8
+        v_expr = Cast(Coalesce(F('imdb_votes'), F('vote_count'), Value(0)), FloatField())
+        weighted_expr = Case(
+            When(
+                imdb_rating__isnull=False,
+                then=(v_expr * F('imdb_rating') + Value(2500.0 * 6.8)) / (v_expr + Value(2500.0)),
+            ),
+            default=Value(None),
+            output_field=FloatField(),
+        )
+        movies = movies.annotate(weighted_imdb=weighted_expr).order_by(
+            F('weighted_imdb').desc(nulls_last=True),
+            F('imdb_votes').desc(nulls_last=True),
+            F('vote_count').desc(nulls_last=True),
+            '-id',
+        )
+    elif sort_by == 'raw_rating':
         movies = movies.order_by(
             F('imdb_rating').desc(nulls_last=True),
+            F('imdb_votes').desc(nulls_last=True),
             F('vote_count').desc(nulls_last=True),
-            F('vote_average').desc(nulls_last=True),
             '-id',
         )
     elif sort_by == '-rating':
@@ -168,7 +214,15 @@ def get_filtered_queryset(request):
     elif sort_by == 'popularity':
         movies = movies.order_by(F('popularity').desc(nulls_last=True), '-id')
     elif sort_by == 'votes':
-        movies = movies.order_by(F('vote_count').desc(nulls_last=True), '-id')
+        movies = movies.annotate(
+            effective_votes=Coalesce(F('imdb_votes'), F('vote_count'))
+        ).order_by(
+            F('effective_votes').desc(nulls_last=True),
+            F('imdb_rating').desc(nulls_last=True),
+            '-id',
+        )
+    elif sort_by == 'recent':
+        movies = movies.order_by(F('last_crawled').desc(nulls_last=True), '-id')
     elif sort_by == '-year':
         movies = movies.order_by(
             F('year').desc(nulls_last=True),
@@ -189,7 +243,7 @@ def get_filtered_queryset(request):
         'id', 'title', 'clean_title', 'year', 'year_str', 'poster_url',
         'file_url', 'directory_url', 'source', 'resolution', 'quality',
         'language', 'genres', 'group_key', 'is_primary_copy', 'popularity',
-        'vote_count', 'vote_average', 'imdb_id', 'imdb_rating', 'runtime',
+        'vote_count', 'vote_average', 'imdb_id', 'imdb_rating', 'imdb_votes', 'runtime',
         'fetched', 'metadata_status', 'last_crawled', 'remote_modified',
         'next_crawl', 'last_updated', 'detail__id', 'detail__runtime',
     )
@@ -198,6 +252,7 @@ def get_filtered_queryset(request):
         'year_from': year_from,
         'year_to': year_to,
         'min_rating': min_rating,
+        'min_votes': min_votes,
         'sort': sort_by,
         'genres': genres_param,
         'language': language,
@@ -250,21 +305,26 @@ def _get_catalog_stats(include_manage: bool = False) -> dict:
 
 
 def _get_cached_index_summary() -> dict:
-    """Fetch and briefly cache homepage catalog stats and merged source options."""
+    """Fetch and briefly cache homepage catalog stats, merged sources, and dynamic languages."""
     cached = cache.get(INDEX_SUMMARY_CACHE_KEY)
     if cached is not None:
         return cached
 
     stats = _get_catalog_stats(include_manage=False)
-    # Combine distinct DB sources and configured active sources in one SQL UNION query
-    combined_sources = list(
-        Movie.objects.exclude(source='').order_by().values_list('source', flat=True)
-        .union(MediaSource.objects.filter(is_active=True).order_by().values_list('name', flat=True))
+    # Combine distinct DB sources, configured active sources, and actual DB languages in ONE UNION query
+    combined_meta = list(
+        Movie.objects.exclude(source='').order_by().annotate(_kind=Value('source')).values_list('_kind', 'source')
+        .union(MediaSource.objects.filter(is_active=True).order_by().annotate(_kind=Value('source')).values_list('_kind', 'name'))
+        .union(Movie.objects.exclude(language='').order_by().annotate(_kind=Value('language')).values_list('_kind', 'language'))
     )
-    sources_set = set(combined_sources + ['Dhaka-Flix 14', 'Dhaka-Flix 7', 'E-Box'])
-    sources = sorted(list(sources_set), key=lambda x: x.lower())
+    sources_set = {val for kind, val in combined_meta if kind == 'source' and val}
+    sources_set.update(['Dhaka-Flix 14', 'Dhaka-Flix 7', 'E-Box'])
+    sources = sorted(sources_set, key=lambda x: x.lower())
 
-    summary = {'stats': stats, 'sources': sources}
+    languages_set = {val for kind, val in combined_meta if kind == 'language' and val}
+    languages = sorted(languages_set, key=lambda x: x.lower())
+
+    summary = {'stats': stats, 'sources': sources, 'languages': languages}
     ttl = getattr(settings, 'CATALOG_STATS_CACHE_SECONDS', 60)
     if ttl > 0:
         cache.set(INDEX_SUMMARY_CACHE_KEY, summary, ttl)
@@ -282,15 +342,13 @@ def index(request):
     summary = _get_cached_index_summary()
     stats = summary['stats']
     sources = summary['sources']
+    languages = summary.get('languages') or [
+        'English', 'Hindi', 'Korean', 'Japanese', 'Chinese', 'French',
+        'Spanish', 'German', 'Italian', 'Russian', 'Turkish', 'Persian',
+    ]
     min_year = stats['min_year'] or 1920
     max_year = stats['max_year'] or 2026
     years = list(range(max_year, min_year - 1, -1))
-
-    languages = [
-        'English', 'Hindi', 'Korean', 'Japanese', 'Chinese', 'French',
-        'Spanish', 'German', 'Italian', 'Russian', 'Turkish', 'Persian',
-        'Indonesian', 'Thai', 'Tamil', 'Telugu', 'Malayalam', 'Bengali'
-    ]
 
     resolutions = [
         ('4K', '4K UHD'),
@@ -319,10 +377,18 @@ def index(request):
             ('6', 'IMDb 6.0+ ⭐'),
             ('5', 'IMDb 5.0+ ⭐'),
         ],
+        'votes_options': [
+            ('1000', '1K+ votes'),
+            ('10000', '10K+ votes'),
+            ('50000', '50K+ votes'),
+            ('100000', '100K+ votes'),
+        ],
         'sort_options': [
             ('popularity', '🔥 Most Popular'),
-            ('rating', '⭐ Highest Rated (IMDb)'),
-            ('votes', '👍 Most Votes'),
+            ('rating', '⭐ Top Rated (IMDb)'),
+            ('recent', '🆕 Recently Added'),
+            ('votes', '🗳️ Most IMDb Votes'),
+            ('raw_rating', '💎 Raw IMDb Score'),
             ('-year', '📅 Newest First'),
             ('year', '📅 Oldest First'),
             ('title', '🔤 Title A-Z'),
@@ -342,6 +408,18 @@ def index(request):
     }
 
     return render(request, 'movies/index.html', context)
+
+
+def random_movie_ajax(request):
+    """Pick a random movie matching the current filters for discovery ('Surprise Me')."""
+    movies, _filters, _q = get_filtered_queryset(request)
+    qs_ids = movies.order_by().values_list('id', flat=True)
+    count = qs_ids.count()
+    if count == 0:
+        return JsonResponse({'success': False, 'message': 'No matching movies found.'})
+    offset = random.randint(0, count - 1)
+    movie_id = qs_ids[offset]
+    return JsonResponse({'success': True, 'movie_id': movie_id, 'count': count})
 
 
 def search_ajax(request):
@@ -583,6 +661,8 @@ def movie_detail_ajax(request, movie_id):
         'tmdb_id': detail.tmdb_id if detail else None,
         'imdb_id': imdb_code,
         'imdb_rating': movie.imdb_rating or (detail.imdb_rating if detail else None),
+        'imdb_votes': movie.imdb_votes,
+        'imdb_votes_display': movie.imdb_votes_display,
         'overview': detail.overview if detail else '',
         'genres': genres_data,
         'runtime': (detail.runtime if detail else None) or movie.runtime,
@@ -622,6 +702,7 @@ def movie_refresh_ajax(request, movie_id):
     movie = get_object_or_404(Movie, pk=movie_id)
 
     # Allow optional manual imdb_id or year passed in request body
+    manual_imdb_override = False
     if request.body:
         try:
             body_data = json.loads(request.body.decode('utf-8'))
@@ -629,6 +710,7 @@ def movie_refresh_ajax(request, movie_id):
             raw_id = body_data.get('imdb_id', '').strip()
             clean_id = normalize_imdb_id(raw_id) if raw_id else ''
             if clean_id:
+                manual_imdb_override = True
                 movie.imdb_id = clean_id
                 movie.save(update_fields=['imdb_id'])
                 if movie.group_key:
@@ -647,7 +729,7 @@ def movie_refresh_ajax(request, movie_id):
             pass
 
     from movies.services import enrich_movie_metadata
-    success, res_data = enrich_movie_metadata(movie, include_details=True)
+    success, res_data = enrich_movie_metadata(movie, include_details=True, force_imdb_id=manual_imdb_override)
 
     if success:
         invalidate_catalog_cache()
