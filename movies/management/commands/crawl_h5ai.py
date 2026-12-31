@@ -6,7 +6,8 @@ from movies.models import Movie, CrawledDirectory, FailedParse
 from movies.task_runner import is_task_stopped
 from movies.utils import (
     crawl_h5ai_recursive, parse_movie_info, extract_last_modified_from_text,
-    find_media_in_directory, MEDIA_EXTS, IGNORED_DIRS, detect_language, detect_source
+    find_media_in_directory, MEDIA_EXTS, IGNORED_DIRS, detect_language, detect_source,
+    is_series_directory, is_series_episode_file,
 )
 from movies.services import fetch_poster_and_details, reconcile_copy_groups
 from datetime import timedelta
@@ -52,6 +53,7 @@ class Command(BaseCommand):
             'metadata_fetched': 0,
             'skipped_unchanged': 0,
             'skipped_scheduled': 0,
+            'skipped_series': 0,
             'failed_no_media': 0,
             'failed_timeout': 0,
             'failed_error': 0,
@@ -109,6 +111,14 @@ class Command(BaseCommand):
 
                 clean_name = item_name.strip(' /\\').lower()
                 if clean_name in IGNORED_DIRS:
+                    continue
+
+                if is_series_directory(item_name, item.get('url', '')):
+                    stats['skipped_series'] += 1
+                    continue
+
+                if not item['is_dir'] and is_series_episode_file(item_name, item.get('url', '')):
+                    stats['skipped_series'] += 1
                     continue
 
                 if item.get('is_skipped'):
@@ -421,6 +431,9 @@ class Command(BaseCommand):
         name = item['name']
         href = item['url']
         raw = item.get('raw', '')
+        if is_series_episode_file(name, href):
+            stats['skipped_series'] += 1
+            return
         remote_mod = extract_last_modified_from_text(raw)
         dir_name = item.get('dir_name', '')
 
@@ -469,6 +482,9 @@ class Command(BaseCommand):
         name = item['name']
         href = item['url']
         raw = item.get('raw', '')
+        if is_series_episode_file(name, href):
+            stats['skipped_series'] += 1
+            return
         remote_mod = extract_last_modified_from_text(raw)
 
         if self._should_skip_directory(href, remote_mod, force):
@@ -623,6 +639,8 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f"Direct files processed: {stats['direct_files']}"))
         self.stdout.write(self.style.WARNING(f"Skipped (unchanged): {stats['skipped_unchanged']}"))
         self.stdout.write(self.style.WARNING(f"Skipped (scheduled): {stats['skipped_scheduled']}"))
+        if stats.get('skipped_series'):
+            self.stdout.write(self.style.WARNING(f"Skipped (TV series/episodes): {stats['skipped_series']}"))
         self.stdout.write(self.style.ERROR(f"Failed (no media in folder): {stats['failed_no_media']}"))
         self.stdout.write(self.style.ERROR(f"Failed (timeout): {stats['failed_timeout']}"))
         self.stdout.write(self.style.ERROR(f"Failed (error): {stats['failed_error']}"))

@@ -15,10 +15,75 @@ OMDB_API_KEY = os.getenv('OMDB_API_KEY')
 
 MEDIA_EXTS = ('.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.wmv', '.flv', '.ts', '.m2ts')
 
+SERIES_DIR_NAMES = {
+    'tv-series', 'tv series', 'web series', 'web-series', 'anime', 'anime series',
+    'animated and anime-series',
+}
 IGNORED_DIRS = {
     'subs', 'sub', 'subtitle', 'subtitles', 'sample', 'samples',
-    'extras', 'extra', 'trailers', 'trailer', 'featurettes', 'featurette'
-}
+    'extras', 'extra', 'trailers', 'trailer', 'featurettes', 'featurette',
+    'games', 'softwares', 'tutorials',
+} | SERIES_DIR_NAMES
+
+SERIES_DIR_RE = re.compile(
+    r'(?:\btv\s*(?:&|and)?\s*web\s*series\b|\bweb[\s._-]*series\b|\btv[\s._-]*series\b'
+    r'|\btv[\s._-]*shows?\b|\banime[\s._-]*series\b|\bcomplete[\s._-]*series\b'
+    r'|\bk-?dramas?\b|\bmini[\s._-]*series\b)',
+    re.I,
+)
+SERIES_PAREN_RE = re.compile(r'\(\s*tv\s+(?:series|mini[\s-]?series|show)\b', re.I)
+SEASON_SEGMENT_RE = re.compile(r'^(?:season[\s._-]*\d+\b|s\d{1,2}(?:$|[\s._\-\(\[]))', re.I)
+
+EPISODE_SE_RE = re.compile(r'(?:^|[^a-z0-9])s\d{1,2}\s*[._-]?\s*e\d{1,3}(?:[^a-z0-9]|$)', re.I)
+EPISODE_X_RE = re.compile(r'(?:^|[^a-z0-9])(\d{1,2})x(\d{2})(?:[^a-z0-9]|$)', re.I)
+EPISODE_WORD_RE = re.compile(r'(?:^|[^a-z0-9])ep(?:isode)?[\s._-]*\d{1,3}(?:[^a-z0-9]|$)', re.I)
+EPISODE_MOVIE_ALLOW_RE = re.compile(r'(?:star[\s._-]*wars|black\s*(?:&|and)\s*white)', re.I)
+
+
+def is_series_directory(dir_name: str, url: str = '') -> bool:
+    """Return True if a directory name or URL path belongs to a TV/web/anime series or season."""
+    segments = []
+    if dir_name:
+        segments.append(unquote(str(dir_name)).strip(' /\\'))
+    if url:
+        parsed_path = unquote(urlparse(str(url)).path)
+        for seg in parsed_path.split('/'):
+            seg_clean = seg.strip()
+            if seg_clean:
+                segments.append(seg_clean)
+
+    for seg in segments:
+        low = seg.lower()
+        if low in SERIES_DIR_NAMES:
+            return True
+        if SERIES_DIR_RE.search(seg) or SERIES_PAREN_RE.search(seg) or SEASON_SEGMENT_RE.match(seg):
+            return True
+    return False
+
+
+def is_series_episode_file(filename: str, url: str = '') -> bool:
+    """Return True if a file or URL represents a TV/web series episode rather than a movie."""
+    if url and is_series_directory('', url):
+        return True
+    raw = unquote(str(filename or '')).strip()
+    if not raw and url:
+        raw = os.path.basename(unquote(urlparse(str(url)).path))
+    if not raw:
+        return False
+    if EPISODE_SE_RE.search(raw):
+        return True
+    m_x = EPISODE_X_RE.search(raw)
+    if m_x:
+        season_n, ep_n = m_x.group(1), m_x.group(2)
+        # Avoid false positives on movie titles like "10x10 (2018)"
+        parent_dir = os.path.basename(os.path.dirname(unquote(urlparse(str(url or '')).path)))
+        if not (parent_dir and f"{season_n}x{ep_n}" in parent_dir.lower()):
+            return True
+    if EPISODE_WORD_RE.search(raw):
+        combined = f"{raw} {unquote(str(url or ''))}"
+        if not EPISODE_MOVIE_ALLOW_RE.search(combined):
+            return True
+    return False
 
 LANGUAGE_MAP = {
     'korean': 'Korean', 'japanese': 'Japanese', 'hindi': 'Hindi',
@@ -589,6 +654,12 @@ def crawl_h5ai_recursive(root_url: str, per_request_timeout: int = 8, max_items:
             is_dir = is_directory_link(href, text)
             clean_name = text.strip(' /\\').lower()
             if clean_name in IGNORED_DIRS:
+                continue
+
+            if is_dir and is_series_directory(text, href):
+                continue
+
+            if not is_dir and is_series_episode_file(text, href):
                 continue
 
             # If directory is already crawled and unchanged, skip recursing into it

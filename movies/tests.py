@@ -1508,6 +1508,88 @@ class ReliabilityAndRankingTests(TestCase):
         self.assertTrue(r_rand['success'])
         self.assertEqual(r_rand['movie_id'], m_classic.id)
 
+    def test_is_series_directory_and_episode_file_filtering(self):
+        from movies.utils import is_series_directory, is_series_episode_file
+
+        # True series directories
+        self.assertTrue(is_series_directory("KOREAN TV & WEB Series"))
+        self.assertTrue(is_series_directory("Doctors (TV Series 2016) 720p"))
+        self.assertTrue(is_series_directory("Season 1 (Korean Language)"))
+        self.assertTrue(is_series_directory("TV-Series"))
+        self.assertTrue(is_series_directory("Web Series"))
+
+        # Must NOT false-positive on real movies
+        self.assertFalse(is_series_directory("Open Season 3 (2010)"))
+        self.assertFalse(is_series_directory("Season of the Witch (2011)"))
+        self.assertFalse(is_series_directory("I Am Not a Serial Killer (2016)"))
+        self.assertFalse(is_series_episode_file("Open Season 3 (2010).avi", "http://ex.com/Animation/Open%20Season%203/Open%20Season%203%20(2010).avi"))
+        self.assertFalse(is_series_episode_file("10X10.2018_1080p.mp4", "http://ex.com/Movies/10x10%20(2018)/10X10.2018_1080p.mp4"))
+        self.assertFalse(is_series_episode_file("Star.Wars.Episode.I.1999.mkv", "http://ex.com/Movies/Star%20Wars/Star.Wars.Episode.I.1999.mkv"))
+
+        # True episode files
+        self.assertTrue(is_series_episode_file("Doctors.2016.S01E01.mkv", "http://ex.com/Movies/Doctors.2016.S01E01.mkv"))
+        self.assertTrue(is_series_episode_file("Decoy.S02E06.mkv", "http://ex.com/KOREAN%20TV%20%26%20WEB%20Series/Decoy/Decoy.S02E06.mkv"))
+
+    def test_crawl_h5ai_recursive_skips_tv_series_directories(self):
+        from unittest.mock import patch
+        from movies.utils import crawl_h5ai_recursive
+
+        visited = []
+
+        def fake_list(url, timeout=10, session=None):
+            visited.append(url)
+            if url.rstrip('/') == 'http://172.16.50.14/DHAKA-FLIX-14':
+                return [
+                    ('English Movies (1080p)', 'http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20(1080p)/', ''),
+                    ('KOREAN TV & WEB Series', 'http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/', ''),
+                ]
+            if 'English' in url:
+                return [
+                    ('Inception.2010.1080p.mkv', 'http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20(1080p)/Inception.2010.1080p.mkv', ''),
+                ]
+            raise AssertionError(f"Should never crawl into series dir: {url}")
+
+        with patch('movies.utils.list_h5ai_directory', side_effect=fake_list):
+            items = list(crawl_h5ai_recursive('http://172.16.50.14/DHAKA-FLIX-14/'))
+
+        self.assertFalse(any('KOREAN' in u for u in visited))
+        self.assertFalse(any('KOREAN' in it.get('url', '') for it in items))
+        self.assertTrue(any('Inception' in it.get('name', '') for it in items))
+
+    def test_purge_series_command_removes_episodes_and_keeps_movies(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from movies.models import CrawledDirectory
+
+        m_ep = Movie.objects.create(
+            title="Season 1 (", clean_title="Season 1 (", year=2016,
+            file_url="http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/Doctors/Season%201/Doctors.S01E01.mkv",
+            directory_url="http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/Doctors/Season%201/",
+            is_primary_copy=True,
+        )
+        m_keep = Movie.objects.create(
+            title="Open Season 3", clean_title="Open Season 3", year=2010,
+            file_url="http://172.16.50.14/DHAKA-FLIX-14/Animation%20Movies/Open%20Season%203%20(2010).avi",
+            directory_url="http://172.16.50.14/DHAKA-FLIX-14/Animation%20Movies/",
+            is_primary_copy=True,
+        )
+        m_serial = Movie.objects.create(
+            title="I Am Not a Serial Killer", clean_title="I Am Not a Serial Killer", year=2016,
+            file_url="http://fs.ebox.live/Movies/English/2016/I%20Am%20Not%20a%20Serial%20Killer%20(2016)/movie.mp4",
+            directory_url="http://fs.ebox.live/Movies/English/2016/I%20Am%20Not%20a%20Serial%20Killer%20(2016)/",
+            is_primary_copy=True,
+        )
+        CrawledDirectory.objects.create(url="http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/Doctors/")
+        CrawledDirectory.objects.create(url="http://172.16.50.14/DHAKA-FLIX-14/Animation%20Movies/")
+
+        call_command("purge_series", stdout=StringIO())
+
+        self.assertFalse(Movie.objects.filter(id=m_ep.id).exists())
+        self.assertTrue(Movie.objects.filter(id=m_keep.id).exists())
+        self.assertTrue(Movie.objects.filter(id=m_serial.id).exists())
+        self.assertFalse(CrawledDirectory.objects.filter(url__icontains="KOREAN").exists())
+        self.assertTrue(CrawledDirectory.objects.filter(url__icontains="Animation").exists())
+
 
 
 
