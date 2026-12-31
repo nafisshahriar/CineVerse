@@ -52,6 +52,7 @@ def main() -> int:
     parser.add_argument("--skip-verify", action="store_true", help="Skip dead-link existence checks")
     parser.add_argument("--skip-metadata", action="store_true", help="Skip TMDB metadata enrichment")
     parser.add_argument("--skip-imdb-ratings", action="store_true", help="Skip weekly IMDb ratings/votes sync")
+    parser.add_argument("--skip-tv-crawl", action="store_true", help="Skip incremental TV series crawl & enrichment")
     parser.add_argument("--force-imdb-ratings", action="store_true", help="Force IMDb ratings/votes sync today")
     parser.add_argument("--verify-limit", type=int, default=400, help="Max movies to check per source")
     parser.add_argument("--metadata-limit", type=int, default=100, help="Max TMDB updates per run")
@@ -234,6 +235,31 @@ def main() -> int:
             call_command("sync_imdb_datasets", *sync_args)
         except Exception as exc:
             print(f"  [ERROR] sync_imdb_datasets failed: {exc}", flush=True)
+
+    # Stage 5: Incremental TV Series discovery, episode indexing & metadata sync
+    if not args.skip_tv_crawl and not args.dry_run:
+        print("\n[TV SYNC] Running bounded crawl_tv_series (limit=150 episodes, workers=4)...", flush=True)
+        close_old_connections()
+        try:
+            call_command("crawl_tv_series", timeout=10, workers=4, limit=150)
+        except Exception as exc:
+            print(f"  [ERROR] crawl_tv_series failed: {exc}", flush=True)
+
+        if not args.skip_metadata:
+            print("[TV SYNC] Running bounded fetch_tv_metadata (limit=60, workers=2)...", flush=True)
+            close_old_connections()
+            try:
+                call_command("fetch_tv_metadata", limit=60, workers=2, delay=0.25)
+            except Exception as exc:
+                print(f"  [ERROR] fetch_tv_metadata failed: {exc}", flush=True)
+
+        if not args.skip_imdb_ratings and (is_sunday or args.force_imdb_ratings):
+            print("[TV SYNC] Running official IMDb ratings refresh for TV series...", flush=True)
+            close_old_connections()
+            try:
+                call_command("sync_tv_imdb", ratings_only=True)
+            except Exception as exc:
+                print(f"  [ERROR] sync_tv_imdb failed: {exc}", flush=True)
 
     print("\n=== AutoSync Summary ===", flush=True)
     for name, st in summary.items():

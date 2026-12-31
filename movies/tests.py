@@ -1591,6 +1591,248 @@ class ReliabilityAndRankingTests(TestCase):
         self.assertTrue(CrawledDirectory.objects.filter(url__icontains="Animation").exists())
 
 
+class TVSeriesFeatureTests(TestCase):
+    def test_parse_series_folder_name_all_server_patterns(self):
+        from movies.tv_services import parse_series_folder_name
+
+        # Dhaka-Flix 12 standard range
+        p1 = parse_series_folder_name("12 Monkeys (TV Series 2015–2018) 1080p")
+        self.assertEqual(p1["clean_title"], "12 Monkeys")
+        self.assertEqual(p1["start_year"], 2015)
+        self.assertEqual(p1["end_year"], 2018)
+        self.assertEqual(p1["resolution"], "1080P")
+        self.assertEqual(p1["category"], "TV Series")
+
+        # Dhaka-Flix 12 Mini Series
+        p2 = parse_series_folder_name("11.22.63 (TV Mini Series 2016) 1080p")
+        self.assertEqual(p2["clean_title"], "11.22.63")
+        self.assertEqual(p2["start_year"], 2016)
+        self.assertEqual(p2["category"], "Mini Series")
+
+        # Dhaka-Flix 14 Korean Dual Audio
+        p3 = parse_series_folder_name(
+            "18 Again (TV Series 2020) 720p [Dual Audio]",
+            default_category="Korean Drama",
+            default_language="Korean",
+        )
+        self.assertEqual(p3["clean_title"], "18 Again")
+        self.assertEqual(p3["start_year"], 2020)
+        self.assertEqual(p3["language"], "Korean")
+        self.assertEqual(p3["audio_info"], "Dual Audio")
+        self.assertEqual(p3["resolution"], "720P")
+
+        # Dhaka-Flix 10 TV Cartoon / Anime
+        p4 = parse_series_folder_name(
+            "A Certain Magical Index (TV Cartoon 2008–2019) 1080p [Dual Audio]",
+            default_category="Anime",
+            default_language="Japanese",
+        )
+        self.assertEqual(p4["clean_title"], "A Certain Magical Index")
+        self.assertEqual(p4["start_year"], 2008)
+        self.assertEqual(p4["end_year"], 2019)
+        self.assertEqual(p4["category"], "Anime")
+
+        # E-Box country folder + yearless + underscores + [All Seasons]
+        p5 = parse_series_folder_name("Apple Cider Vinegar (2025)", category_hint="Australian-TV-Series")
+        self.assertEqual(p5["clean_title"], "Apple Cider Vinegar")
+        self.assertEqual(p5["start_year"], 2025)
+        self.assertEqual(p5["language"], "English")
+
+        p6 = parse_series_folder_name("Appleseed_XIII", default_category="Anime", default_language="Japanese")
+        self.assertEqual(p6["clean_title"], "Appleseed XIII")
+        self.assertIsNone(p6["start_year"])
+
+        p7 = parse_series_folder_name("Justice League [All Seasons]", default_category="Anime")
+        self.assertEqual(p7["clean_title"], "Justice League")
+
+    def test_parse_season_label_and_episode_file(self):
+        from movies.tv_services import parse_episode_file, parse_season_label
+
+        self.assertEqual(parse_season_label("Season 1 (Korean Language)"), (1, "Season 1 (Korean Language)"))
+        self.assertEqual(parse_season_label("Season_2"), (2, "Season 2"))
+        self.assertEqual(parse_season_label("Batman the Animated Series Vol. 3"), (3, "Vol. 3"))
+        self.assertEqual(parse_season_label("Specials"), (0, "Specials"))
+
+        e1 = parse_episode_file("18 Again S01E02 720p AMZN WEBRip x265 [Dual Audio].mkv")
+        self.assertEqual((e1["season"], e1["ep"], e1["res"]), (1, 2, "720P"))
+
+        e2 = parse_episode_file("Show.2x05.The.Storm.1080p.WEB-DL.mkv")
+        self.assertEqual((e2["season"], e2["ep"], e2["res"]), (2, 5, "1080P"))
+        self.assertIn("The Storm", e2["name"])
+
+        e3 = parse_episode_file("E04.mp4", fallback_season=1)
+        self.assertEqual((e3["season"], e3["ep"]), (1, 4))
+
+        e4 = parse_episode_file("01. On Leather Wings [E-BOX].xvid", fallback_season=1)
+        self.assertEqual((e4["season"], e4["ep"]), (1, 1))
+        self.assertEqual(e4["name"], "On Leather Wings")
+
+    def test_crawl_tv_series_command_isolated_from_movies(self):
+        from io import StringIO
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from movies.models import TVSeries, TVSeriesSource
+
+        def fake_list(url, timeout=10, session=None):
+            if url == "http://tv.test/":
+                return [
+                    ("Breaking Bad (TV Series 2008–2013) 1080p", "http://tv.test/Breaking%20Bad%20(TV%20Series%202008%E2%80%932013)%201080p/", "2024-01-10"),
+                ]
+            if "Breaking%20Bad" in url and "Season" not in url:
+                return [
+                    ("Season 1", url + "Season%201/", ""),
+                    ("a_AL_.jpg", url + "a_AL_.jpg", ""),
+                ]
+            if "Season%201" in url:
+                return [
+                    ("Breaking.Bad.S01E01.1080p.mkv", url + "Breaking.Bad.S01E01.1080p.mkv", ""),
+                    ("Breaking.Bad.S01E02.1080p.mkv", url + "Breaking.Bad.S01E02.1080p.mkv", ""),
+                ]
+            return []
+
+        movie_count_before = Movie.objects.count()
+        with patch("movies.management.commands.crawl_tv_series.list_h5ai_directory", side_effect=fake_list), \
+             patch("movies.tv_services.list_h5ai_directory", side_effect=fake_list):
+            call_command("crawl_tv_series", url="http://tv.test/", source="Dhaka-Flix 12", stdout=StringIO())
+
+        self.assertEqual(Movie.objects.count(), movie_count_before)
+        self.assertEqual(TVSeries.objects.count(), 1)
+        s = TVSeries.objects.first()
+        self.assertEqual(s.clean_title, "Breaking Bad")
+        self.assertEqual(s.start_year, 2008)
+        self.assertEqual(s.end_year, 2013)
+        self.assertEqual(s.total_seasons, 1)
+        self.assertEqual(s.total_episodes, 2)
+        src = TVSeriesSource.objects.get(series=s)
+        self.assertTrue(src.episodes_indexed)
+        self.assertEqual(src.episodes_data[0]["episodes"][0]["rel_url"], "Season%201/Breaking.Bad.S01E01.1080p.mkv")
+
+    def test_sync_tv_imdb_matches_tv_only_and_merges_duplicates(self):
+        import gzip
+        import tempfile
+        from io import StringIO
+        from pathlib import Path
+        from django.core.management import call_command
+        from movies.models import TVSeries, TVSeriesSource
+
+        # Duplicate cross-server entries: dated DF12 + yearless E-Box
+        s1 = TVSeries.objects.create(
+            title="Breaking Bad (TV Series 2008–2013) 1080p",
+            clean_title="Breaking Bad",
+            start_year=2008,
+            group_key="title:breaking bad:2008",
+            sources_text="Dhaka-Flix 12",
+            total_episodes=62,
+        )
+        TVSeriesSource.objects.create(
+            series=s1, source="Dhaka-Flix 12",
+            directory_url="http://172.16.50.12/DHAKA-FLIX-12/Breaking%20Bad/",
+            resolution="1080P", episode_count=62, season_count=5,
+        )
+        s2 = TVSeries.objects.create(
+            title="Breaking Bad",
+            clean_title="Breaking Bad",
+            start_year=None,
+            group_key="title:breaking bad",
+            sources_text="E-Box",
+            total_episodes=62,
+        )
+        TVSeriesSource.objects.create(
+            series=s2, source="E-Box",
+            directory_url="http://fs.ebox.live/TV-Series/English-TV-Series/Breaking%20Bad/",
+            resolution="720P", episode_count=62, season_count=5,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            basics = Path(tmp) / "title.basics.tsv.gz"
+            ratings = Path(tmp) / "title.ratings.tsv.gz"
+            with gzip.open(basics, "wt", encoding="utf-8") as f:
+                f.write("tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n")
+                # A movie with same name MUST be ignored
+                f.write("tt9999999\tmovie\tBreaking Bad\tBreaking Bad\t0\t2008\t\\N\t90\tDrama\n")
+                f.write("tt0903747\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t45\tCrime,Drama,Sci-Fi\n")
+            with gzip.open(ratings, "wt", encoding="utf-8") as f:
+                f.write("tconst\taverageRating\tnumVotes\n")
+                f.write("tt9999999\t2.0\t10\n")
+                f.write("tt0903747\t9.5\t2200000\n")
+
+            call_command("sync_tv_imdb", cache_dir=tmp, stdout=StringIO())
+
+        self.assertEqual(TVSeries.objects.count(), 1)
+        merged = TVSeries.objects.first()
+        self.assertEqual(merged.imdb_id, "tt0903747")
+        self.assertEqual(merged.imdb_rating, 9.5)
+        self.assertEqual(merged.imdb_votes, 2200000)
+        self.assertIn("Science Fiction", merged.genres)
+        self.assertEqual(merged.sources.count(), 2)
+        self.assertIn("Dhaka-Flix 12", merged.sources_text)
+        self.assertIn("E-Box", merged.sources_text)
+
+    def test_tv_series_views_filters_and_detail_episode_urls(self):
+        from movies.models import TVSeries, TVSeriesSource
+
+        s_top = TVSeries.objects.create(
+            title="Chernobyl", clean_title="Chernobyl", start_year=2019,
+            group_key="imdb:tt7366338", category="Mini Series", language="English",
+            genres="Drama, History", imdb_id="tt7366338", imdb_rating=9.3, imdb_votes=900000,
+            best_resolution="1080P", sources_text="Dhaka-Flix 12", total_seasons=1, total_episodes=5,
+            metadata_status="ok",
+        )
+        TVSeriesSource.objects.create(
+            series=s_top, source="Dhaka-Flix 12",
+            directory_url="http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/Chernobyl/",
+            resolution="1080P", season_count=1, episode_count=5, episodes_indexed=True,
+            episodes_data=[{"season": 1, "label": "Season 1", "episodes": [
+                {"ep": 1, "name": "1:23:45", "rel_url": "Season%201/Chernobyl.S01E01.mkv", "res": "1080P"},
+            ]}],
+        )
+        TVSeries.objects.create(
+            title="Tiny Show", clean_title="Tiny Show", start_year=2024,
+            group_key="title:tiny show:2024", category="Anime", language="Japanese",
+            genres="Animation, Sci-Fi & Fantasy", imdb_rating=9.6, imdb_votes=3,
+            best_resolution="720P", sources_text="E-Box Anime",
+        )
+
+        # Page loads cleanly with Movies | TV Series switcher
+        r_idx = self.client.get(reverse("series_index"))
+        self.assertEqual(r_idx.status_code, 200)
+        self.assertContains(r_idx, "Chernobyl")
+        self.assertContains(r_idx, "Movies")
+        self.assertContains(r_idx, "TV Series")
+
+        # Bayesian weighted IMDb sort places Chernobyl above 3-vote Tiny Show
+        r_sort = json.loads(self.client.get(reverse("series_search_ajax"), {"sort": "rating"}).content)
+        self.assertLess(r_sort["html"].index("Chernobyl"), r_sort["html"].index("Tiny Show"))
+
+        # Category, language, min_votes & reversed year range
+        r_f = json.loads(self.client.get(reverse("series_search_ajax"), {
+            "category": "Mini Series", "language": "English", "min_votes": "10000",
+            "year_from": "2025", "year_to": "2015",
+        }).content)
+        self.assertEqual(r_f["count"], 1)
+        self.assertIn("Chernobyl", r_f["html"])
+
+        # Genre alias matching (Science Fiction matches Sci-Fi & Fantasy)
+        r_g = json.loads(self.client.get(reverse("series_search_ajax"), {"genre": "Science Fiction"}).content)
+        self.assertEqual(r_g["count"], 1)
+        self.assertIn("Tiny Show", r_g["html"])
+
+        # Random endpoint
+        r_rand = json.loads(self.client.get(reverse("random_series_ajax"), {"category": "Mini Series"}).content)
+        self.assertTrue(r_rand["success"])
+        self.assertEqual(r_rand["series_id"], s_top.id)
+
+        # Detail endpoint reconstructs full playable episode URLs
+        r_det = json.loads(self.client.get(reverse("series_detail", args=[s_top.id]), {"skip_live_index": "1"}).content)
+        self.assertTrue(r_det["success"])
+        ep_url = r_det["sources"][0]["seasons"][0]["episodes"][0]["url"]
+        self.assertEqual(
+            ep_url,
+            "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/Chernobyl/Season%201/Chernobyl.S01E01.mkv",
+        )
+
+
+
 
 
 

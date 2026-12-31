@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import views, tv_views
 
 urlpatterns = [
     path('', views.index, name='movies_index'),
@@ -8,6 +8,11 @@ urlpatterns = [
     path('random_movie/', views.random_movie_ajax, name='random_movie_ajax'),
     path('movie/<int:movie_id>/detail/', views.movie_detail_ajax, name='movie_detail'),
     path('movie/<int:movie_id>/refresh/', views.movie_refresh_ajax, name='movie_refresh_ajax'),
+    path('series/', tv_views.series_index, name='series_index'),
+    path('series/search_ajax/', tv_views.series_search_ajax, name='series_search_ajax'),
+    path('series/random/', tv_views.random_series_ajax, name='random_series_ajax'),
+    path('series/<int:series_id>/detail/', tv_views.series_detail_ajax, name='series_detail'),
+    path('series/<int:series_id>/refresh/', tv_views.series_refresh_ajax, name='series_refresh_ajax'),
     path('manage/', views.manage_dashboard, name='manage_dashboard'),
     path('manage/api/stats/', views.manage_stats_api, name='manage_stats_api'),
     path('manage/api/task/start/', views.manage_task_start_api, name='manage_task_start_api'),

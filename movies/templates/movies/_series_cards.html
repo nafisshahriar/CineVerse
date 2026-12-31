@@ -1,0 +1,62 @@
+{% for series in series_list %}
+<article class="card series-card" data-series-id="{{ series.id }}">
+  <a class="card-link series-open-link" href="#series-{{ series.id }}" data-series-id="{{ series.id }}" title="Browse episodes of {{ series.display_title }}">
+    <div class="poster">
+      {% if series.poster_url %}
+      <img src="{{ series.poster_url }}" alt="{{ series.display_title }} poster" loading="lazy">
+      {% else %}
+      <div class="no-poster">
+        <span class="no-poster-icon">📺</span>
+        <span class="no-poster-text">No Poster</span>
+        <button class="btn-card-find-poster" type="button"
+          onclick="event.preventDefault(); event.stopPropagation(); quickFetchSeriesPoster(this, {{ series.id }})"
+          title="Search TMDB to fetch poster & metadata">
+          <span class="btn-icon">🔍</span> Fetch Poster
+        </button>
+      </div>
+      {% endif %}
+
+      <div class="poster-overlay">
+        <span class="play-icon">▶</span>
+      </div>
+    </div>
+  </a>
+
+  <div class="meta">
+    <h2 class="title" title="{{ series.display_title }}">{{ series.display_title }}</h2>
+
+    <div class="card-meta-row">
+      {% if series.year_display %}
+      <span class="card-pill card-year" title="Air Years">{{ series.year_display }}</span>
+      {% endif %}
+
+      {% if series.season_badge %}
+      <span class="card-pill card-seasons" title="Seasons / Episodes">{{ series.season_badge }}</span>
+      {% endif %}
+
+      {% if series.imdb_rating %}
+      <span class="card-pill card-imdb" title="IMDb {{ series.imdb_rating|floatformat:1 }}{% if series.imdb_votes_display %} · {{ series.imdb_votes_display }} votes{% endif %}">
+        <span class="star-icon">★</span>{{ series.imdb_rating|floatformat:1 }}
+      </span>
+      {% endif %}
+
+      {% if series.primary_genre %}
+      <span class="card-pill card-genre" title="{{ series.genres }}">{{ series.primary_genre }}</span>
+      {% elif series.category %}
+      <span class="card-pill card-genre" title="{{ series.category }}">{{ series.category }}</span>
+      {% endif %}
+    </div>
+
+    <button class="info-btn series-info-btn" type="button" data-series-id="{{ series.id }}" title="Browse seasons, episodes, and sources">📺 Episodes</button>
+  </div>
+</article>
+{% empty %}
+<div class="no-results">
+  <div class="no-results-icon">📺</div>
+  <h3>No TV series found</h3>
+  <p>Try adjusting your search terms or active filters</p>
+  {% if not total_count %}
+  <p class="hint">Run the TV crawler to import series:<br><code>python manage.py crawl_tv_series</code></p>
+  {% endif %}
+</div>
+{% endfor %}

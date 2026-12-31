@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.db.models import F
-from .models import Movie, CrawledDirectory, FailedParse, MovieDetail, MediaSource
+from .models import Movie, CrawledDirectory, FailedParse, MovieDetail, MediaSource, TVSeries, TVSeriesSource
 
 
 @admin.register(Movie)
@@ -54,5 +54,23 @@ class MediaSourceAdmin(admin.ModelAdmin):
     search_fields = ('name', 'url')
     list_filter = ('source_type', 'is_active')
     readonly_fields = ('created_at', 'last_crawled')
+
+
+@admin.register(TVSeries)
+class TVSeriesAdmin(admin.ModelAdmin):
+    list_display = ('title', 'start_year', 'category', 'language', 'imdb_rating', 'total_seasons', 'total_episodes', 'metadata_status')
+    search_fields = ('title', 'clean_title', 'imdb_id')
+    list_filter = ('category', 'language', 'metadata_status', 'best_resolution')
+    ordering = ('title',)
+    readonly_fields = ('last_crawled', 'last_updated')
+
+
+@admin.register(TVSeriesSource)
+class TVSeriesSourceAdmin(admin.ModelAdmin):
+    list_display = ('series', 'source', 'resolution', 'season_count', 'episode_count', 'episodes_indexed', 'last_crawled')
+    search_fields = ('series__title', 'raw_folder_name', 'directory_url')
+    list_filter = ('source', 'episodes_indexed', 'resolution')
+    readonly_fields = ('last_crawled', 'last_updated')
+
 
 

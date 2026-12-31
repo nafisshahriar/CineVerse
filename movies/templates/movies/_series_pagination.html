@@ -1,0 +1,45 @@
+{% if series_list.has_other_pages %}
+<nav class="pagination" aria-label="TV series pagination">
+  <div class="pagination-controls">
+    {% if series_list.has_previous %}
+    <a href="?page=1{% if query %}&q={{ query }}{% endif %}{% if filters.category %}&category={{ filters.category }}{% endif %}{% if filters.year_from %}&year_from={{ filters.year_from }}{% endif %}{% if filters.year_to %}&year_to={{ filters.year_to }}{% endif %}{% if filters.min_rating %}&min_rating={{ filters.min_rating }}{% endif %}{% if filters.min_votes %}&min_votes={{ filters.min_votes }}{% endif %}{% if filters.sort %}&sort={{ filters.sort }}{% endif %}{% if filters.language %}&language={{ filters.language }}{% endif %}{% if filters.source %}&source={{ filters.source }}{% endif %}{% if filters.resolution %}&resolution={{ filters.resolution }}{% endif %}{% if filters.missing %}&missing={{ filters.missing }}{% endif %}{% for g in filters.genres %}&genre={{ g }}{% endfor %}"
+      class="page-link nav-btn" data-page="1" aria-label="First">« First</a>
+
+    <a href="?page={{ series_list.previous_page_number }}{% if query %}&q={{ query }}{% endif %}{% if filters.category %}&category={{ filters.category }}{% endif %}{% if filters.year_from %}&year_from={{ filters.year_from }}{% endif %}{% if filters.year_to %}&year_to={{ filters.year_to }}{% endif %}{% if filters.min_rating %}&min_rating={{ filters.min_rating }}{% endif %}{% if filters.min_votes %}&min_votes={{ filters.min_votes }}{% endif %}{% if filters.sort %}&sort={{ filters.sort }}{% endif %}{% if filters.language %}&language={{ filters.language }}{% endif %}{% if filters.source %}&source={{ filters.source }}{% endif %}{% if filters.resolution %}&resolution={{ filters.resolution }}{% endif %}{% if filters.missing %}&missing={{ filters.missing }}{% endif %}{% for g in filters.genres %}&genre={{ g }}{% endfor %}"
+      class="page-link nav-btn" data-page="{{ series_list.previous_page_number }}" aria-label="Previous">‹ Prev</a>
+    {% endif %}
+
+    <div class="page-numbers">
+      {% for p in page_range %}
+        {% if p == '...' %}
+          <span class="page-ellipsis">…</span>
+        {% elif p == series_list.number %}
+          <span class="page-link active" aria-current="page">{{ p }}</span>
+        {% else %}
+          <a href="?page={{ p }}{% if query %}&q={{ query }}{% endif %}{% if filters.category %}&category={{ filters.category }}{% endif %}{% if filters.year_from %}&year_from={{ filters.year_from }}{% endif %}{% if filters.year_to %}&year_to={{ filters.year_to }}{% endif %}{% if filters.min_rating %}&min_rating={{ filters.min_rating }}{% endif %}{% if filters.min_votes %}&min_votes={{ filters.min_votes }}{% endif %}{% if filters.sort %}&sort={{ filters.sort }}{% endif %}{% if filters.language %}&language={{ filters.language }}{% endif %}{% if filters.source %}&source={{ filters.source }}{% endif %}{% if filters.resolution %}&resolution={{ filters.resolution }}{% endif %}{% if filters.missing %}&missing={{ filters.missing }}{% endif %}{% for g in filters.genres %}&genre={{ g }}{% endfor %}"
+            class="page-link" data-page="{{ p }}">{{ p }}</a>
+        {% endif %}
+      {% endfor %}
+    </div>
+
+    {% if series_list.has_next %}
+    <a href="?page={{ series_list.next_page_number }}{% if query %}&q={{ query }}{% endif %}{% if filters.category %}&category={{ filters.category }}{% endif %}{% if filters.year_from %}&year_from={{ filters.year_from }}{% endif %}{% if filters.year_to %}&year_to={{ filters.year_to }}{% endif %}{% if filters.min_rating %}&min_rating={{ filters.min_rating }}{% endif %}{% if filters.min_votes %}&min_votes={{ filters.min_votes }}{% endif %}{% if filters.sort %}&sort={{ filters.sort }}{% endif %}{% if filters.language %}&language={{ filters.language }}{% endif %}{% if filters.source %}&source={{ filters.source }}{% endif %}{% if filters.resolution %}&resolution={{ filters.resolution }}{% endif %}{% if filters.missing %}&missing={{ filters.missing }}{% endif %}{% for g in filters.genres %}&genre={{ g }}{% endfor %}"
+      class="page-link nav-btn" data-page="{{ series_list.next_page_number }}" aria-label="Next">Next ›</a>
+
+    <a href="?page={{ series_list.paginator.num_pages }}{% if query %}&q={{ query }}{% endif %}{% if filters.category %}&category={{ filters.category }}{% endif %}{% if filters.year_from %}&year_from={{ filters.year_from }}{% endif %}{% if filters.year_to %}&year_to={{ filters.year_to }}{% endif %}{% if filters.min_rating %}&min_rating={{ filters.min_rating }}{% endif %}{% if filters.min_votes %}&min_votes={{ filters.min_votes }}{% endif %}{% if filters.sort %}&sort={{ filters.sort }}{% endif %}{% if filters.language %}&language={{ filters.language }}{% endif %}{% if filters.source %}&source={{ filters.source }}{% endif %}{% if filters.resolution %}&resolution={{ filters.resolution }}{% endif %}{% if filters.missing %}&missing={{ filters.missing }}{% endif %}{% for g in filters.genres %}&genre={{ g }}{% endfor %}"
+      class="page-link nav-btn" data-page="{{ series_list.paginator.num_pages }}" aria-label="Last">Last »</a>
+    {% endif %}
+  </div>
+
+  <div class="pagination-tools">
+    <span class="page-info">
+      Page <strong>{{ series_list.number }}</strong> of <strong>{{ series_list.paginator.num_pages }}</strong>
+    </span>
+    <form class="page-jump-form" onsubmit="return false;">
+      <label for="pageJumpInput">Jump to:</label>
+      <input id="pageJumpInput" type="number" min="1" max="{{ series_list.paginator.num_pages }}" class="page-jump-input" placeholder="Page #">
+      <button type="button" class="btn-page-jump">Go</button>
+    </form>
+  </div>
+</nav>
+{% endif %}

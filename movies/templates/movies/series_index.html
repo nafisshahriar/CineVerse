@@ -1,0 +1,769 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CineVerse - TV Series</title>
+  <meta name="description" content="Browse, search, and stream TV series, K-dramas, and anime from your network servers">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{% static 'movies/styles.css' %}">
+</head>
+
+<body>
+  <header class="site-header">
+    <div class="header-content">
+      <div class="brand-area">
+        <h1 class="logo">📺 CineVerse</h1>
+        <p class="subtitle">
+          <span id="resultsCount">{{ total_count }}</span> TV series available
+          <span class="collection-stats">({{ unique_series_count }} unique &bull; {{ total_sources_count }} server folders)</span>
+        </p>
+      </div>
+      <nav class="media-type-switcher" aria-label="Catalog type">
+        <a href="/" class="media-tab">🎬 Movies</a>
+        <a href="/series/" class="media-tab active">📺 TV Series</a>
+      </nav>
+      <div class="header-actions">
+        {% if user.is_staff or not manage_require_auth %}
+        <a href="/manage/" class="btn-manage-link" title="Open Management &amp; Maintenance Studio">
+          <span class="manage-icon">⚙️</span> Management
+        </a>
+        {% else %}
+        <a href="/admin/login/?next=/series/" class="btn-manage-link" title="Administrator Login">
+          <span class="manage-icon">🔒</span> Admin Login
+        </a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <!-- Search & Filter Panel -->
+    <div class="filter-panel">
+      <div class="search-row">
+        <div class="search-container">
+          <input id="searchBox" type="search" class="search-input"
+            placeholder="Search TV series by title, year, cast, or creator..."
+            value="{{ query|default:'' }}" autocomplete="off">
+          <span class="search-icon">🔍</span>
+          <button id="clearSearch" class="btn-clear-search" type="button" aria-label="Clear search" {% if not query %}hidden{% endif %}>✕</button>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <div class="filter-group">
+          <label for="filterCategory">Category</label>
+          <select id="filterCategory" name="category" class="filter-select">
+            <option value="">All Categories</option>
+            {% for cat in category_options %}
+            <option value="{{ cat }}" {% if filters.category == cat %}selected{% endif %}>{{ cat }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filterLanguage">Language</label>
+          <select id="filterLanguage" name="language" class="filter-select">
+            <option value="">All Languages</option>
+            {% for lang in language_options %}
+            <option value="{{ lang }}" {% if filters.language == lang %}selected{% endif %}>{{ lang }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filterSource">Source</label>
+          <select id="filterSource" name="source" class="filter-select">
+            <option value="">All Sources</option>
+            {% for src in source_options %}
+            <option value="{{ src }}" {% if filters.source == src %}selected{% endif %}>{{ src }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filterResolution">Quality</label>
+          <select id="filterResolution" name="resolution" class="filter-select">
+            <option value="">All Qualities</option>
+            {% for val, label in resolution_options %}
+            <option value="{{ val }}" {% if filters.resolution == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="minRating">Rating</label>
+          <select id="minRating" name="min_rating" class="filter-select">
+            <option value="">Any Rating</option>
+            {% for val, label in rating_options %}
+            <option value="{{ val }}" {% if filters.min_rating == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="minVotes">Min Votes</label>
+          <select id="minVotes" name="min_votes" class="filter-select">
+            <option value="">Any Votes</option>
+            {% for val, label in votes_options %}
+            <option value="{{ val }}" {% if filters.min_votes == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="yearFrom">Year</label>
+          <div class="filter-range">
+            <select id="yearFrom" name="year_from" class="filter-select">
+              <option value="">From</option>
+              {% for y in years %}
+              <option value="{{ y }}" {% if filters.year_from == y|stringformat:"s" %}selected{% endif %}>{{ y }}</option>
+              {% endfor %}
+            </select>
+            <span class="range-sep">–</span>
+            <select id="yearTo" name="year_to" class="filter-select">
+              <option value="">To</option>
+              {% for y in years %}
+              <option value="{{ y }}" {% if filters.year_to == y|stringformat:"s" %}selected{% endif %}>{{ y }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="filter-group">
+          <label for="sortBy">Sort By</label>
+          <select id="sortBy" name="sort" class="filter-select">
+            {% for val, label in sort_options %}
+            <option value="{{ val }}" {% if filters.sort == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filterMissing">Catalog Gaps</label>
+          <select id="filterMissing" name="missing" class="filter-select">
+            <option value="">All Series</option>
+            <option value="poster" {% if filters.missing == 'poster' %}selected{% endif %}>🖼️ Missing Posters ({{ missing_posters_count }})</option>
+            <option value="imdb" {% if filters.missing == 'imdb' %}selected{% endif %}>⭐ Missing IMDb</option>
+            <option value="genres" {% if filters.missing == 'genres' %}selected{% endif %}>🏷️ Missing Genres</option>
+          </select>
+        </div>
+
+        <div class="filter-group action-group discovery-actions">
+          <button id="surpriseBtn" class="btn-surprise" type="button" title="Pick a random TV series matching your active filters">🎲 Surprise Me</button>
+          <button id="clearFilters" class="btn-clear" type="button" title="Reset all search filters">Clear All</button>
+        </div>
+      </div>
+
+      <!-- Multi-Genre Quick Toggle Pills -->
+      <div class="genre-pills-bar" id="genrePillsBar" role="group" aria-label="Filter by multiple genres">
+        {% for g in genre_options %}
+        <button type="button" class="genre-pill{% if filters.genres and g in filters.genres %} active{% endif %}" data-genre="{{ g }}">{{ g }}</button>
+        {% endfor %}
+      </div>
+
+      <!-- Active Filter Chips -->
+      <div class="active-filters-bar" id="activeFiltersBar" hidden></div>
+    </div>
+
+    <!-- Series Grid -->
+    <div id="seriesGrid" class="grid">
+      {% include 'movies/_series_cards.html' %}
+    </div>
+
+    <!-- Pagination -->
+    <div id="paginationContainer">
+      {% include 'movies/_series_pagination.html' %}
+    </div>
+  </main>
+
+  <!-- Series Detail & Episode Browser Modal -->
+  <div id="seriesModal" class="modal" hidden>
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <button class="modal-close" aria-label="Close">×</button>
+      <div id="modalBody" class="modal-body">
+        <div class="loading-spinner"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const searchBox = document.getElementById('searchBox');
+      const clearSearchBtn = document.getElementById('clearSearch');
+      const filterCategory = document.getElementById('filterCategory');
+      const filterLanguage = document.getElementById('filterLanguage');
+      const filterSource = document.getElementById('filterSource');
+      const filterResolution = document.getElementById('filterResolution');
+      const minRating = document.getElementById('minRating');
+      const minVotes = document.getElementById('minVotes');
+      const yearFrom = document.getElementById('yearFrom');
+      const yearTo = document.getElementById('yearTo');
+      const sortBy = document.getElementById('sortBy');
+      const filterMissing = document.getElementById('filterMissing');
+      const genrePillsBar = document.getElementById('genrePillsBar');
+      const activeFiltersBar = document.getElementById('activeFiltersBar');
+      const surpriseBtn = document.getElementById('surpriseBtn');
+      const clearBtn = document.getElementById('clearFilters');
+      const grid = document.getElementById('seriesGrid');
+      const paginationContainer = document.getElementById('paginationContainer');
+      const resultsCountEl = document.getElementById('resultsCount');
+      const modal = document.getElementById('seriesModal');
+      const modalBody = document.getElementById('modalBody');
+
+      let debounceTimer = null;
+      let activeController = null;
+      let currentPage = 1;
+      let selectedGenres = new Set();
+      let currentDetail = null;
+      let activeSourceIdx = 0;
+      let activeSeasonIdx = 0;
+
+      if (genrePillsBar) {
+        genrePillsBar.querySelectorAll('.genre-pill.active').forEach(btn => {
+          if (btn.dataset.genre) selectedGenres.add(btn.dataset.genre);
+        });
+      }
+
+      function escapeHtml(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      }
+
+      function syncGenreUI() {
+        if (!genrePillsBar) return;
+        genrePillsBar.querySelectorAll('.genre-pill').forEach(btn => {
+          btn.classList.toggle('active', selectedGenres.has(btn.dataset.genre));
+        });
+      }
+
+      function renderActiveFilterChips() {
+        if (!activeFiltersBar) return;
+        const chips = [];
+        const qVal = searchBox.value.trim();
+        if (qVal) chips.push({ label: `Search: "${qVal}"`, clear: () => { searchBox.value = ''; } });
+        if (filterCategory.value) chips.push({ label: `Category: ${filterCategory.value}`, clear: () => { filterCategory.value = ''; } });
+        if (filterLanguage.value) chips.push({ label: `Lang: ${filterLanguage.value}`, clear: () => { filterLanguage.value = ''; } });
+        if (filterSource.value) chips.push({ label: `Source: ${filterSource.value}`, clear: () => { filterSource.value = ''; } });
+        if (filterResolution.value) chips.push({ label: `Quality: ${filterResolution.value}`, clear: () => { filterResolution.value = ''; } });
+        selectedGenres.forEach(g => {
+          chips.push({ label: `Genre: ${g}`, clear: () => { selectedGenres.delete(g); syncGenreUI(); } });
+        });
+        if (minRating.value) chips.push({ label: `IMDb ${minRating.value}.0+`, clear: () => { minRating.value = ''; } });
+        if (minVotes.value) chips.push({ label: `Votes: ${Number(minVotes.value).toLocaleString()}+`, clear: () => { minVotes.value = ''; } });
+        if (yearFrom.value || yearTo.value) {
+          chips.push({ label: `Year: ${yearFrom.value || 'Any'}–${yearTo.value || 'Any'}`, clear: () => { yearFrom.value = ''; yearTo.value = ''; } });
+        }
+        if (filterMissing.value) chips.push({ label: `Gap: ${filterMissing.value}`, clear: () => { filterMissing.value = ''; } });
+
+        activeFiltersBar.innerHTML = '';
+        if (!chips.length) { activeFiltersBar.hidden = true; return; }
+        activeFiltersBar.hidden = false;
+        chips.forEach(c => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'active-filter-chip';
+          btn.innerHTML = `<span>${escapeHtml(c.label)}</span> <span class="chip-x">×</span>`;
+          btn.addEventListener('click', () => { c.clear(); updateSeries(); });
+          activeFiltersBar.appendChild(btn);
+        });
+      }
+
+      function buildQueryString(extra) {
+        const params = new URLSearchParams();
+        const qVal = searchBox.value.trim();
+        if (qVal) params.set('q', qVal);
+        if (filterCategory.value) params.set('category', filterCategory.value);
+        if (filterLanguage.value) params.set('language', filterLanguage.value);
+        if (filterSource.value) params.set('source', filterSource.value);
+        if (filterResolution.value) params.set('resolution', filterResolution.value);
+        if (minRating.value) params.set('min_rating', minRating.value);
+        if (minVotes.value) params.set('min_votes', minVotes.value);
+        if (yearFrom.value) params.set('year_from', yearFrom.value);
+        if (yearTo.value) params.set('year_to', yearTo.value);
+        if (sortBy.value) params.set('sort', sortBy.value);
+        if (filterMissing.value) params.set('missing', filterMissing.value);
+        selectedGenres.forEach(g => params.append('genre', g));
+        if (extra) {
+          for (const [k, v] of Object.entries(extra)) {
+            if (v !== null && v !== undefined && v !== '') params.set(k, v);
+          }
+        }
+        return params.toString();
+      }
+
+      function fetchSeries(page, pushHistory = true) {
+        if (page) currentPage = parseInt(page, 10) || 1;
+        const extra = page ? { page } : (currentPage > 1 ? { page: currentPage } : {});
+        const qs = buildQueryString(extra);
+        if (clearSearchBtn) clearSearchBtn.hidden = !searchBox.value.trim();
+
+        if (activeController) activeController.abort();
+        activeController = new AbortController();
+        grid.classList.add('loading');
+
+        fetch('/series/search_ajax/?' + qs, { signal: activeController.signal })
+          .then(r => { if (!r.ok) throw new Error('Network error'); return r.json(); })
+          .then(data => {
+            grid.innerHTML = data.html;
+            paginationContainer.innerHTML = data.pagination_html;
+            grid.classList.remove('loading');
+            if (resultsCountEl) resultsCountEl.textContent = Number(data.count).toLocaleString();
+            const newUrl = qs ? '/series/?' + qs : '/series/';
+            if (pushHistory) history.pushState({ qs, page }, '', newUrl);
+            else history.replaceState({ qs, page }, '', newUrl);
+            if (page) window.scrollTo({ top: 0, behavior: 'smooth' });
+          })
+          .catch(err => {
+            if (err.name !== 'AbortError') {
+              console.error('Series search error:', err);
+              grid.classList.remove('loading');
+            }
+          });
+      }
+
+      function updateSeries() {
+        currentPage = 1;
+        renderActiveFilterChips();
+        fetchSeries(null, true);
+      }
+
+      function updateSeriesCardOnGrid(seriesId, data) {
+        const card = document.querySelector(`.series-card[data-series-id="${seriesId}"]`);
+        if (!card || !data) return;
+        if (data.title) {
+          const titleEl = card.querySelector('.title');
+          if (titleEl) { titleEl.textContent = data.title; titleEl.title = data.title; }
+        }
+        if (data.poster_url) {
+          const poster = card.querySelector('.poster');
+          if (poster) {
+            const img = poster.querySelector('img');
+            const np = poster.querySelector('.no-poster');
+            if (img) { img.src = data.poster_url; }
+            else if (np) {
+              const newImg = document.createElement('img');
+              newImg.src = data.poster_url;
+              newImg.alt = (data.title || 'Series') + ' poster';
+              newImg.loading = 'lazy';
+              np.replaceWith(newImg);
+            }
+          }
+        }
+      }
+
+      function renderEpisodesBrowser() {
+        const container = document.getElementById('seriesEpisodesBrowser');
+        if (!container || !currentDetail) return;
+        const sources = currentDetail.sources || [];
+        if (!sources.length) {
+          container.innerHTML = '<p class="empty-episodes-msg">No server folders linked yet.</p>';
+          return;
+        }
+        if (activeSourceIdx >= sources.length) activeSourceIdx = 0;
+        const src = sources[activeSourceIdx];
+        const seasons = src.seasons || [];
+        if (activeSeasonIdx >= seasons.length) activeSeasonIdx = 0;
+
+        const sourceTabsHtml = sources.length > 1
+          ? `<div class="series-server-tabs">
+              ${sources.map((s, idx) => `
+                <button type="button" class="server-tab${idx === activeSourceIdx ? ' active' : ''}" data-source-idx="${idx}">
+                  ${escapeHtml(s.source)}${s.resolution ? ` · ${escapeHtml(s.resolution)}` : ''}${s.episode_count ? ` (${s.episode_count})` : ''}
+                </button>
+              `).join('')}
+            </div>`
+          : `<div class="series-single-source-bar">
+              <span class="copy-source-badge">${escapeHtml(src.source)}</span>
+              ${src.resolution ? `<span class="copy-res-badge">${escapeHtml(src.resolution)}</span>` : ''}
+              ${src.audio_info ? `<span class="copy-quality-badge">${escapeHtml(src.audio_info)}</span>` : ''}
+            </div>`;
+
+        let episodesBodyHtml = '';
+        if (!seasons.length) {
+          episodesBodyHtml = `
+            <div class="episodes-fallback-box">
+              <p>${src.episodes_indexed ? 'No video files were found in this folder.' : 'Episodes have not been indexed from the server yet.'}</p>
+              <div class="episodes-fallback-actions">
+                <a href="${escapeHtml(src.directory_url)}" target="_blank" rel="noopener" class="btn-play-copy">Open Folder ↗</a>
+                <button type="button" class="btn-scan-episodes" id="btnScanEpisodes">↻ Scan Episodes</button>
+              </div>
+            </div>
+          `;
+        } else {
+          const curSeason = seasons[activeSeasonIdx];
+          const seasonTabsHtml = `
+            <div class="series-season-tabs">
+              ${seasons.map((sn, idx) => `
+                <button type="button" class="season-tab${idx === activeSeasonIdx ? ' active' : ''}" data-season-idx="${idx}">
+                  ${escapeHtml(sn.label)} <span class="season-ep-count">${(sn.episodes || []).length}</span>
+                </button>
+              `).join('')}
+              <a href="${escapeHtml(src.directory_url)}" target="_blank" rel="noopener" class="season-folder-link" title="Open raw folder on server">Folder ↗</a>
+            </div>
+          `;
+          const epRowsHtml = (curSeason.episodes || []).map(ep => `
+            <div class="episode-row">
+              <span class="episode-num">E${String(ep.ep || 0).padStart(2, '0')}</span>
+              <span class="episode-name" title="${escapeHtml(ep.name)}">${escapeHtml(ep.name || ('Episode ' + ep.ep))}</span>
+              ${ep.res ? `<span class="episode-res">${escapeHtml(ep.res)}</span>` : ''}
+              <div class="episode-actions">
+                <a class="btn-ep-play" href="${escapeHtml(ep.url)}" target="_blank" rel="noopener">▶ Play</a>
+                <button type="button" class="btn-ep-copy" data-url="${escapeHtml(ep.url)}" title="Copy direct stream URL for VLC / MX Player">📋 Copy</button>
+              </div>
+            </div>
+          `).join('');
+          episodesBodyHtml = `${seasonTabsHtml}<div class="episode-list">${epRowsHtml}</div>`;
+        }
+
+        container.innerHTML = `${sourceTabsHtml}${episodesBodyHtml}`;
+
+        container.querySelectorAll('.server-tab').forEach(btn => {
+          btn.addEventListener('click', () => {
+            activeSourceIdx = parseInt(btn.dataset.sourceIdx, 10) || 0;
+            activeSeasonIdx = 0;
+            renderEpisodesBrowser();
+          });
+        });
+        container.querySelectorAll('.season-tab').forEach(btn => {
+          btn.addEventListener('click', () => {
+            activeSeasonIdx = parseInt(btn.dataset.seasonIdx, 10) || 0;
+            renderEpisodesBrowser();
+          });
+        });
+        container.querySelectorAll('.btn-ep-copy').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const url = btn.dataset.url || '';
+            if (navigator.clipboard && url) {
+              navigator.clipboard.writeText(url).then(() => {
+                const orig = btn.textContent;
+                btn.textContent = '✓ Copied';
+                btn.classList.add('copied');
+                setTimeout(() => { btn.textContent = orig; btn.classList.remove('copied'); }, 1500);
+              }).catch(() => {});
+            }
+          });
+        });
+        const scanBtn = document.getElementById('btnScanEpisodes');
+        if (scanBtn) {
+          scanBtn.addEventListener('click', () => {
+            scanBtn.disabled = true;
+            scanBtn.textContent = 'Scanning...';
+            fetch(`/series/${currentDetail.id}/refresh/?refresh_episodes=1`)
+              .then(r => r.json())
+              .then(d => {
+                if (d.sources) {
+                  currentDetail.sources = d.sources;
+                  renderEpisodesBrowser();
+                } else {
+                  scanBtn.disabled = false;
+                  scanBtn.textContent = '↻ Scan Episodes';
+                }
+              })
+              .catch(() => {
+                scanBtn.disabled = false;
+                scanBtn.textContent = '↻ Scan Episodes';
+              });
+          });
+        }
+      }
+
+      function renderSeriesModal(data) {
+        currentDetail = data;
+        activeSourceIdx = 0;
+        activeSeasonIdx = 0;
+        const rtStr = data.episode_runtime ? `${data.episode_runtime}m / ep` : '';
+        modalBody.innerHTML = `
+          <div class="detail-content">
+            ${data.backdrop_url ? `<div class="detail-backdrop" style="background-image: url('${escapeHtml(data.backdrop_url)}')"></div>` : ''}
+            <div class="detail-info">
+              <div class="detail-header">
+                <div class="detail-header-row">
+                  <h2 class="detail-title">${escapeHtml(data.title)} ${data.year_display ? `<span class="detail-year">(${escapeHtml(data.year_display)})</span>` : ''}</h2>
+                  <div class="modal-action-btns">
+                    ${data.trailer_key ? `<button id="btnWatchSeriesTrailer" class="btn-watch-trailer" type="button">🎬 Watch Trailer</button>` : ''}
+                    <button id="btnSeriesRefetch" class="btn-modal-refetch" type="button">⭐ Refresh Details</button>
+                    ${data.can_manage ? `<button id="btnSeriesEditToggle" class="btn-modal-edit-toggle" type="button">✏️ Edit Year / ID</button>` : ''}
+                  </div>
+                </div>
+                <div id="modalTrailerContainer" class="modal-trailer-container" style="display:none;">
+                  <div class="trailer-header">
+                    <span class="trailer-title">🎬 Official Trailer</span>
+                    <button class="btn-close-trailer" type="button" id="btnCloseSeriesTrailer">✕ Close Trailer</button>
+                  </div>
+                  <div class="trailer-iframe-wrapper">
+                    <iframe id="modalTrailerIframe" src="" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+                  </div>
+                </div>
+                ${data.can_manage ? `
+                <div id="modalEditStrip" class="modal-edit-strip" style="display:none;">
+                  <div class="edit-strip-row">
+                    <div class="edit-strip-field">
+                      <label for="modalEditYear">Start Year</label>
+                      <input id="modalEditYear" type="number" min="1920" max="2035" value="${escapeHtml(data.start_year || '')}" placeholder="e.g. 2019">
+                    </div>
+                    <div class="edit-strip-field">
+                      <label for="modalEditImdbId">IMDb ID (tt...)</label>
+                      <input id="modalEditImdbId" type="text" value="${escapeHtml(data.imdb_id || '')}" placeholder="e.g. tt0903747">
+                    </div>
+                    <div class="edit-strip-buttons">
+                      <button class="btn-strip-save" type="button" id="btnSeriesSaveEdit">💾 Save &amp; Refetch</button>
+                      <button class="btn-strip-cancel" type="button" id="btnSeriesCancelEdit">Cancel</button>
+                    </div>
+                  </div>
+                </div>` : ''}
+              </div>
+
+              ${data.tagline ? `<p class="tagline">"${escapeHtml(data.tagline)}"</p>` : ''}
+              ${data.genres && data.genres.length ? `<div class="genres">${data.genres.map(g => `<span class="genre-tag">${escapeHtml(g)}</span>`).join('')}</div>` : ''}
+
+              <div class="detail-stats-bar">
+                ${data.imdb_rating ? `<span class="detail-stat-chip imdb-rating-chip"><strong class="imdb-chip-tag">IMDb</strong> ⭐ ${Number(data.imdb_rating).toFixed(1)}${data.imdb_votes_display ? ` <small>(${escapeHtml(data.imdb_votes_display)})</small>` : ''}</span>` : ''}
+                ${data.total_seasons ? `<span class="detail-stat-chip">📺 ${data.total_seasons} Season${data.total_seasons === 1 ? '' : 's'}</span>` : ''}
+                ${data.total_episodes ? `<span class="detail-stat-chip">🎞️ ${data.total_episodes} Episodes</span>` : ''}
+                ${rtStr ? `<span class="detail-stat-chip">🕐 ${escapeHtml(rtStr)}</span>` : ''}
+                ${data.series_status ? `<span class="detail-stat-chip">📡 ${escapeHtml(data.series_status)}</span>` : ''}
+                ${data.networks && data.networks.length ? `<span class="detail-stat-chip">🏢 ${escapeHtml(data.networks.join(', '))}</span>` : ''}
+              </div>
+
+              <div class="detail-section detail-copies-section">
+                <h3 class="detail-section-title">📺 Seasons &amp; Episodes</h3>
+                <div id="seriesEpisodesBrowser"></div>
+              </div>
+
+              ${data.overview ? `<div class="detail-section"><h3 class="detail-section-title">Overview</h3><p class="overview">${escapeHtml(data.overview)}</p></div>` : ''}
+
+              ${data.creators && data.creators.length ? `
+              <div class="detail-section">
+                <h3 class="detail-section-title">Created By</h3>
+                <div class="cast-grid">
+                  ${data.creators.map(c => `
+                    <div class="cast-card">
+                      ${c.profile_path ? `<img class="cast-photo" src="${escapeHtml(c.profile_path)}" alt="${escapeHtml(c.name)}">` : '<div class="cast-photo placeholder-photo">🎬</div>'}
+                      <div class="cast-info"><span class="cast-name">${escapeHtml(c.name)}</span></div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>` : ''}
+
+              ${data.cast && data.cast.length ? `
+              <div class="detail-section">
+                <h3 class="detail-section-title">Cast</h3>
+                <div class="cast-grid">
+                  ${data.cast.map(c => `
+                    <a class="cast-card" href="https://www.google.com/search?q=${encodeURIComponent(c.name + ' actor')}" target="_blank" rel="noopener">
+                      ${c.profile_path ? `<img class="cast-photo" src="${escapeHtml(c.profile_path)}" alt="${escapeHtml(c.name)}">` : '<div class="cast-photo placeholder-photo">👤</div>'}
+                      <div class="cast-info">
+                        <span class="cast-name">${escapeHtml(c.name)}</span>
+                        ${c.character ? `<span class="cast-char">${escapeHtml(c.character)}</span>` : ''}
+                      </div>
+                    </a>
+                  `).join('')}
+                </div>
+              </div>` : ''}
+            </div>
+          </div>
+        `;
+
+        renderEpisodesBrowser();
+
+        const watchBtn = document.getElementById('btnWatchSeriesTrailer');
+        const closeTrBtn = document.getElementById('btnCloseSeriesTrailer');
+        if (watchBtn && data.trailer_key) {
+          watchBtn.addEventListener('click', () => {
+            const box = document.getElementById('modalTrailerContainer');
+            const ifr = document.getElementById('modalTrailerIframe');
+            if (box && ifr) {
+              ifr.src = `https://www.youtube.com/embed/${encodeURIComponent(data.trailer_key)}?autoplay=1&rel=0`;
+              box.style.display = 'block';
+            }
+          });
+        }
+        if (closeTrBtn) {
+          closeTrBtn.addEventListener('click', () => {
+            const box = document.getElementById('modalTrailerContainer');
+            const ifr = document.getElementById('modalTrailerIframe');
+            if (ifr) ifr.src = '';
+            if (box) box.style.display = 'none';
+          });
+        }
+
+        const refetchBtn = document.getElementById('btnSeriesRefetch');
+        if (refetchBtn) {
+          refetchBtn.addEventListener('click', () => {
+            refetchBtn.disabled = true;
+            refetchBtn.textContent = 'Refreshing...';
+            fetch(`/series/${data.id}/refresh/`)
+              .then(r => r.json())
+              .then(() => showSeriesDetails(data.id))
+              .catch(() => { refetchBtn.disabled = false; refetchBtn.textContent = '⭐ Refresh Details'; });
+          });
+        }
+
+        const editToggle = document.getElementById('btnSeriesEditToggle');
+        const editStrip = document.getElementById('modalEditStrip');
+        const cancelEdit = document.getElementById('btnSeriesCancelEdit');
+        const saveEdit = document.getElementById('btnSeriesSaveEdit');
+        if (editToggle && editStrip) {
+          editToggle.addEventListener('click', () => {
+            editStrip.style.display = editStrip.style.display === 'none' ? 'block' : 'none';
+          });
+        }
+        if (cancelEdit && editStrip) {
+          cancelEdit.addEventListener('click', () => { editStrip.style.display = 'none'; });
+        }
+        if (saveEdit) {
+          saveEdit.addEventListener('click', () => {
+            const fd = new FormData();
+            fd.append('year', (document.getElementById('modalEditYear') || {}).value || '');
+            fd.append('imdb_id', (document.getElementById('modalEditImdbId') || {}).value || '');
+            saveEdit.disabled = true;
+            saveEdit.textContent = 'Saving...';
+            fetch(`/series/${data.id}/refresh/`, {
+              method: 'POST',
+              body: fd,
+              headers: { 'X-CSRFToken': getCsrfToken() },
+            })
+              .then(r => r.json())
+              .then(() => showSeriesDetails(data.id))
+              .catch(() => { saveEdit.disabled = false; saveEdit.textContent = '💾 Save & Refetch'; });
+          });
+        }
+      }
+
+      function getCsrfToken() {
+        const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      }
+
+      function showSeriesDetails(seriesId) {
+        modal.hidden = false;
+        modalBody.innerHTML = '<div class="loading-spinner"></div>';
+        document.body.style.overflow = 'hidden';
+
+        fetch(`/series/${seriesId}/detail/`)
+          .then(r => r.json())
+          .then(data => {
+            if (data.success) {
+              updateSeriesCardOnGrid(seriesId, data);
+              renderSeriesModal(data);
+            } else {
+              modalBody.innerHTML = '<div class="error">Failed to load TV series details.</div>';
+            }
+          })
+          .catch(() => {
+            modalBody.innerHTML = '<div class="error">Network error loading TV series details.</div>';
+          });
+      }
+
+      function closeModal() {
+        const ifr = document.getElementById('modalTrailerIframe');
+        if (ifr) ifr.src = '';
+        modal.hidden = true;
+        document.body.style.overflow = '';
+      }
+
+      window.quickFetchSeriesPoster = function (btn, seriesId) {
+        btn.disabled = true;
+        btn.textContent = 'Searching...';
+        fetch(`/series/${seriesId}/refresh/`)
+          .then(r => r.json())
+          .then(d => {
+            if (d.success && d.poster_url) {
+              updateSeriesCardOnGrid(seriesId, d);
+            } else {
+              btn.textContent = 'Not found';
+              setTimeout(() => { btn.disabled = false; btn.innerHTML = '<span class="btn-icon">🔍</span> Fetch Poster'; }, 1800);
+            }
+          })
+          .catch(() => { btn.disabled = false; btn.innerHTML = '<span class="btn-icon">🔍</span> Fetch Poster'; });
+      };
+
+      // Event bindings
+      renderActiveFilterChips();
+      searchBox.addEventListener('input', () => {
+        if (clearSearchBtn) clearSearchBtn.hidden = !searchBox.value.trim();
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(updateSeries, 300);
+      });
+      if (clearSearchBtn) {
+        clearSearchBtn.addEventListener('click', () => { searchBox.value = ''; updateSeries(); searchBox.focus(); });
+      }
+      [filterCategory, filterLanguage, filterSource, filterResolution, minRating, minVotes, yearFrom, yearTo, sortBy, filterMissing].forEach(el => {
+        if (el) el.addEventListener('change', updateSeries);
+      });
+      if (genrePillsBar) {
+        genrePillsBar.addEventListener('click', e => {
+          const pill = e.target.closest('.genre-pill');
+          if (!pill) return;
+          const g = pill.dataset.genre;
+          if (!g) return;
+          if (selectedGenres.has(g)) selectedGenres.delete(g);
+          else selectedGenres.add(g);
+          syncGenreUI();
+          updateSeries();
+        });
+      }
+      if (surpriseBtn) {
+        surpriseBtn.addEventListener('click', () => {
+          surpriseBtn.disabled = true;
+          fetch('/series/random/?' + buildQueryString())
+            .then(r => r.json())
+            .then(d => {
+              if (d.success && d.series_id) showSeriesDetails(d.series_id);
+            })
+            .finally(() => { surpriseBtn.disabled = false; });
+        });
+      }
+      clearBtn.addEventListener('click', () => {
+        searchBox.value = '';
+        filterCategory.value = '';
+        filterLanguage.value = '';
+        filterSource.value = '';
+        filterResolution.value = '';
+        minRating.value = '';
+        minVotes.value = '';
+        yearFrom.value = '';
+        yearTo.value = '';
+        sortBy.value = 'rating';
+        filterMissing.value = '';
+        selectedGenres.clear();
+        syncGenreUI();
+        updateSeries();
+      });
+
+      grid.addEventListener('click', e => {
+        const infoBtn = e.target.closest('.series-info-btn');
+        const link = e.target.closest('.series-open-link');
+        if (infoBtn || link) {
+          e.preventDefault();
+          const card = e.target.closest('.series-card');
+          if (card && card.dataset.seriesId) {
+            showSeriesDetails(card.dataset.seriesId);
+          }
+        }
+      });
+
+      paginationContainer.addEventListener('click', e => {
+        const link = e.target.closest('.page-link[data-page]');
+        if (link) { e.preventDefault(); fetchSeries(link.dataset.page, true); }
+        const jumpBtn = e.target.closest('.btn-page-jump');
+        if (jumpBtn) {
+          const inp = paginationContainer.querySelector('#pageJumpInput');
+          if (inp && inp.value) fetchSeries(inp.value, true);
+        }
+      });
+
+      modal.querySelector('.modal-backdrop').addEventListener('click', closeModal);
+      modal.querySelector('.modal-close').addEventListener('click', closeModal);
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && !modal.hidden) closeModal(); });
+    })();
+  </script>
+</body>
+</html>

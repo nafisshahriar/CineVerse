@@ -23,6 +23,10 @@
           <span class="collection-stats">({{ unique_count }} unique &bull; {{ collection_count }} total files)</span>
         </p>
       </div>
+      <nav class="media-type-switcher" aria-label="Catalog type">
+        <a href="/" class="media-tab active">🎬 Movies</a>
+        <a href="/series/" class="media-tab">📺 TV Series</a>
+      </nav>
       <div class="header-actions">
         {% if user.is_staff or not manage_require_auth %}
         <!-- Live Background Task Progress Pill -->
